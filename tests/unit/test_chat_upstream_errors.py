@@ -48,6 +48,13 @@ class ChatUpstreamErrorTests(unittest.TestCase):
         with patch.object(llm, "get_settings", return_value=settings):
             self.assertEqual(llm._extra_body("low"), {})
 
+    def test_openrouter_effort_none_disables_reasoning(self):
+        settings = SimpleNamespace(llm_base_url="https://openrouter.ai/api/v1")
+        with patch.object(llm, "get_settings", return_value=settings):
+            self.assertEqual(llm._extra_body("none")["reasoning"], {"enabled": False})
+            self.assertEqual(llm._extra_body("low")["reasoning"], {"effort": "low"})
+            self.assertNotIn("reasoning", llm._extra_body(None))
+
     def test_gemini_endpoint_receives_reasoning_effort(self):
         settings = SimpleNamespace(
             llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai/"

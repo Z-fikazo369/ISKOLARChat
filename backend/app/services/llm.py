@@ -79,7 +79,11 @@ def _extra_body(effort: str | None = None) -> dict:
     # (Param is OpenRouter-specific — Groq etc. would reject it.)
     if "openrouter" in base_url:
         extra["provider"] = {"sort": "throughput"}
-        if effort:
+        if effort == "none":
+            # Thinking models can spend 10-60s reasoning before the first
+            # visible token; "none" turns reasoning off entirely.
+            extra["reasoning"] = {"enabled": False}
+        elif effort:
             extra["reasoning"] = {"effort": effort}
     elif effort and "generativelanguage.googleapis.com" in base_url:
         # Only send reasoning_effort to the Gemini endpoint known to support

@@ -35,6 +35,10 @@ class AnswerQualityAndCacheTests(unittest.TestCase):
     def test_generation_preserves_configured_reasoning_effort(self):
         state = {"question": "Where do I submit the requirements?", "relevant": []}
         with (
+            patch(
+                "backend.app.agent.graph.get_settings",
+                return_value=SimpleNamespace(llm_answer_effort=None),
+            ),
             patch("backend.app.agent.graph._build_generate_messages", return_value=[]),
             patch("backend.app.agent.graph.llm.chat", return_value=("At OSAS.", "")) as chat,
         ):
@@ -295,6 +299,10 @@ class AnswerQualityAndCacheTests(unittest.TestCase):
         cache_vector = [0.1, 0.2]
 
         with (
+            patch(
+                "backend.app.agent.graph.get_settings",
+                return_value=SimpleNamespace(llm_answer_effort=None),
+            ),
             patch("backend.app.agent.graph._preflight_graph") as preflight,
             patch("backend.app.agent.graph.route", return_value="generate"),
             patch(

@@ -49,21 +49,20 @@ uvicorn app.main:app --reload --port 8000
 Frontend expects the API at `http://localhost:8000` (override with
 `VITE_API_URL` in `.env.local`).
 
-For the currently listed free MiniMax model through OpenRouter, configure
-`backend/.env` as follows:
+To use MiniMax through OpenRouter, configure `backend/.env` as follows:
 
 ```env
 LLM_BASE_URL=https://openrouter.ai/api/v1
 LLM_API_KEY=your_new_openrouter_api_key
-LLM_MODEL=minimax/minimax-m3.1-flash:free
+LLM_MODEL=minimax/minimax-m3.1-flash
 ```
 
-Free model availability and request limits are controlled by OpenRouter and
-the upstream model provider; a free model may be rate-limited or temporarily
-unavailable. This MiniMax model is listed with zero per-token pricing, but
-check OpenRouter's current model catalog before relying on that. Prompts and
-retrieved document context are sent to OpenRouter and its upstream provider.
-Do not put the API key in frontend environment variables or commit it.
+The `:free` variant of this model was retired by OpenRouter (Oct 2026); the
+paid model requires OpenRouter credits. Model availability, pricing, and
+request limits are controlled by OpenRouter and the upstream provider, so
+check OpenRouter's current model catalog before relying on any model ID.
+Prompts and retrieved document context are sent to OpenRouter and its upstream
+provider. Do not put the API key in frontend environment variables or commit it.
 
 Old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, `VISION_MODEL`, and
 `LLM_FALLBACK_MODELS` entries are ignored and can be removed.

@@ -495,7 +495,7 @@ def generate(state: AgentState) -> AgentState:
     answer, reasoning = llm.chat(
         _build_generate_messages(state),
         model=state.get("model"),
-        effort=state.get("effort"),
+        effort=state.get("effort") or get_settings().llm_answer_effort,
     )
     answer = _CITATION_RE.sub("", answer)
     partial = answer.rstrip().endswith("[PARTIAL]")
@@ -1061,7 +1061,7 @@ def _stream_agent_pipeline(
         for token in llm.chat_stream(
             messages,
             model=state.get("model"),
-            effort=state.get("effort"),
+            effort=state.get("effort") or get_settings().llm_answer_effort,
         ):
             # Strip citation brackets on the fly
             cleaned = _CITATION_RE.sub("", token)

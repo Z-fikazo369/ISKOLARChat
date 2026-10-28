@@ -56,13 +56,17 @@ class Settings:
     llm_max_concurrent_requests: int = int(os.getenv("LLM_MAX_CONCURRENT_REQUESTS", "6"))
     llm_queue_timeout_seconds: float = float(os.getenv("LLM_QUEUE_TIMEOUT_SECONDS", "30"))
     llm_request_timeout_seconds: float = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "120"))
+    # Reasoning effort for the student-facing answer. Empty = provider default.
+    # "none" disables thinking (OpenRouter/Gemini), which removes the long
+    # silent wait before the first streamed word on reasoning models.
+    llm_answer_effort: str | None = os.getenv("LLM_ANSWER_EFFORT", "").strip() or None
 
     # Fast lane: intent/follow-up rewrite/decomposition and LLM grading. These
     # calls get their own concurrency slots so they never queue behind long
     # streaming answers. Empty model = LLM_MODEL (same provider/base URL).
     llm_fast_model: str = os.getenv("LLM_FAST_MODEL", "").strip() or llm_model
-    # Reasoning effort sent with classify calls (provider-specific values,
-    # e.g. "none" disables thinking on models that support it). Empty = omit.
+    # Reasoning effort sent with classify calls: low/medium/high, or "none" to
+    # disable thinking. Empty = omit (provider default).
     llm_fast_effort: str | None = os.getenv("LLM_FAST_EFFORT", "low").strip() or None
     llm_fast_max_concurrent_requests: int = int(
         os.getenv("LLM_FAST_MAX_CONCURRENT_REQUESTS", "6")

@@ -15,6 +15,7 @@ part can be turned on, measured, and turned back off independently.
 | Auth | Supabase Auth call + `profiles` read on every request | JWT verified in-process (project JWKS, ES256), role cached briefly | `AUTH_LOCAL_JWT=false`, `AUTH_PROFILE_CACHE_SECONDS=0` |
 | Concurrency | ~40 worker threads; 1 shared 6-slot LLM queue | 100 threads; separate **fast lane** for classify/grade so they never wait behind streaming answers | `THREADPOOL_MAX_WORKERS=100`, `LLM_FAST_MAX_CONCURRENT_REQUESTS=6` |
 | Classify / rewrite / decompose | Main model, `effort=low` | Optional dedicated fast model and effort | `LLM_FAST_MODEL=` (empty = `LLM_MODEL`), `LLM_FAST_EFFORT=low` |
+| Reasoning ("thinking") per stage | Fixed: classify `low`, grade `medium`, answer provider default | Per-stage, and `none` disables thinking | `LLM_FAST_EFFORT=low`, `LLM_GRADER_EFFORT=medium`, `LLM_ANSWER_EFFORT=` |
 | Cache single-flight | Waited up to **600 s** polling every 1 s | Waits ≤ 8 s (0.5 s polls), then computes itself; lease 120 s | `SEMANTIC_CACHE_LOCK_WAIT_SECONDS=8` |
 | Cache lookup | KB version read from Supabase per lookup; 2 sequential vector queries | KB version cached 5 s; both vector queries in one request | always on |
 | Embeddings | 1 Cohere call per sub-query | 1 call for all sub-queries + in-process cache | always on |
@@ -127,6 +128,30 @@ questions that are **not** in the knowledge base and should escalate) with
 `llm`, `rerank`, and `hybrid`, and compare answer quality, escalation accuracy,
 and latency before switching. The `/compare` view's grade labels still follow
 the LLM rubric; read rerank scores there as relative, not by those labels.
+
+## Measured: reasoning is the dominant cost (Oct 28, 2026)
+
+One fresh question and one Taglish follow-up, cache off, OpenRouter free tier
+(`nemotron-3.5-lightning:free` for classify, `nemotron-3.5-super-vl:free`
+for grade/answer):
+
+| Stage | Thinking on (old defaults) | `LLM_FAST_EFFORT=none`, `LLM_GRADER_EFFORT=none`, `LLM_ANSWER_EFFORT=none` |
+|---|---|---|
+| classify | 23.4 s / 63.3 s | 2.7 s / 1.3 s |
+| retrieve | 3.4 s / 1.9 s | 3.0 s / 0.8 s |
+| grade | 23.9 s / 41.7 s | 1.0 s / 0.8 s |
+| generate | 45.5 s / 9.8 s | 1.1 s / 5.0 s |
+| **total** | **97 s / 117 s** | **8.8 s / 8.2 s** |
+
+Escalation check (3 questions that are not in the knowledge base):
+- grader `none`: 2 of 3 escalated; the third was answered with an honest
+  "couldn't find" but no HITL ticket (~2–9 s each).
+- grader provider default (`LLM_GRADER_EFFORT=` empty): 3 of 3 escalated, but
+  ~6–19 s per question.
+- grader `low`: not measured (free-tier daily limit reached).
+
+Free tier limit: 50 requests/day (1,000/day after adding 10 credits). One
+uncached question costs ~3 requests.
 
 ## Bug fixes included (always on)
 
