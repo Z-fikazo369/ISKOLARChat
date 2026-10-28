@@ -1,18 +1,29 @@
 """Phase 2 — Document Ingestion Pipeline orchestrator.
 
 PDF → PyMuPDF extraction → Moondream captions → semantic chunks
-→ Cohere embeddings → Qdrant upsert → BM25 rebuild → status update.
+→ Cohere embeddings → Qdrant upsert → publish KB change → status update.
 """
 
 import logging
 
-from ..services import bm25, embeddings, vectorstore
+from ..services import embeddings, knowledge, vectorstore
 from ..services.supabase_client import get_supabase
 from . import caption, chunk, extract
 
 logger = logging.getLogger(__name__)
 
 BUCKET = "documents"
+
+
+def _publish_after_upsert(description: str) -> None:
+    """Chunks are already searchable in Qdrant at this point, so a failed
+    notification must not report the ingest itself as failed (and trigger a
+    paid re-embedding on retry). Other instances catch up on their periodic
+    self-heal."""
+    try:
+        knowledge.publish_change()
+    except Exception:
+        logger.exception("Knowledge-base change notification failed after %s", description)
 
 
 def ingest_document(document_id: str) -> None:
@@ -87,13 +98,7 @@ def ingest_document(document_id: str) -> None:
             vectorstore.delete_document_chunks(document_id)
             return
 
-        # BUG: if rebuild_and_publish() raises (e.g. the bump_knowledge_base_version
-        # RPC or cache flush fails), the except below marks the document "failed"
-        # even though its chunks are ALREADY in Qdrant and searchable here. Admin
-        # sees "failed" for a document that actually works; retrying re-embeds
-        # everything (paid Cohere calls). Fix: catch this call separately, log it,
-        # and still mark the document ready.
-        bm25.rebuild_and_publish()
+        _publish_after_upsert(f"ingesting document {document_id}")
 
         sb.table("documents").update(
             {
@@ -155,4 +160,4 @@ def ingest_hitl_answer(request_id: str, question: str, answer: str) -> None:
         ],
         embeddings.embed_documents([text]),
     )
-    bm25.rebuild_and_publish()
+    _publish_after_upsert(f"ingesting HITL answer {request_id}")

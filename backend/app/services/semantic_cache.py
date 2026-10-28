@@ -20,8 +20,9 @@ questions can reuse the shared cache.
 import hashlib
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from time import perf_counter
+from time import monotonic, perf_counter
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from qdrant_client.models import (
@@ -31,6 +32,7 @@ from qdrant_client.models import (
     MatchValue,
     PayloadSchemaType,
     PointStruct,
+    QueryRequest,
     VectorParams,
 )
 
@@ -42,6 +44,14 @@ logger = logging.getLogger(__name__)
 
 _ANSWER_CACHE_VERSION = 2
 _metrics_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cache-metrics")
+
+# The KB version is read on every lookup/store; reuse it briefly instead of a
+# Supabase round trip each time. Generated entries are also physically flushed
+# on every KB change, so a few seconds of staleness cannot serve old answers
+# for long. This instance's own publishes invalidate it immediately.
+_KB_VERSION_TTL_SECONDS = 5.0
+_kb_version_lock = threading.Lock()
+_kb_version_cached: tuple[int, float] | None = None  # (version, expires_at)
 
 
 def _record_event(event: str) -> None:
@@ -112,8 +122,18 @@ def ensure_cache_collection() -> None:
 
 # ── Read the current KB version ──────────────────────────────────────────────
 
+def invalidate_kb_version_cache() -> None:
+    global _kb_version_cached
+    with _kb_version_lock:
+        _kb_version_cached = None
+
+
 def _read_kb_version() -> int:
-    """Read the shared knowledge-base version from Supabase."""
+    """Read the shared knowledge-base version from Supabase (briefly cached)."""
+    global _kb_version_cached
+    with _kb_version_lock:
+        if _kb_version_cached and _kb_version_cached[1] > monotonic():
+            return _kb_version_cached[0]
     try:
         result = (
             get_supabase()
@@ -123,7 +143,10 @@ def _read_kb_version() -> int:
             .single()
             .execute()
         )
-        return int(result.data["version"])
+        version = int(result.data["version"])
+        with _kb_version_lock:
+            _kb_version_cached = (version, monotonic() + _KB_VERSION_TTL_SECONDS)
+        return version
     except Exception:
         # If the coordination table isn't available (pre-migration, Supabase
         # hiccup), return 0 so cache entries are never considered stale and
@@ -201,19 +224,44 @@ def lookup(query: str, query_vector: list[float] | None = None) -> dict | None:
         if query_vector is None:
             query_vector = embeddings.embed_query(query)
 
-        verified_results = client.query_points(
+        # Nearest verified entry and nearest current generated entry in ONE
+        # round trip (previously two sequential queries).
+        verified_results, results = client.query_batch_points(
             collection_name=s.semantic_cache_collection,
-            query=query_vector,
-            limit=1,
-            with_payload=True,
-            query_filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="verified",
-                        match=MatchValue(value=True),
-                    )
-                ]
-            ),
+            requests=[
+                QueryRequest(
+                    query=query_vector,
+                    limit=1,
+                    with_payload=True,
+                    filter=Filter(
+                        must=[
+                            FieldCondition(
+                                key="verified",
+                                match=MatchValue(value=True),
+                            )
+                        ]
+                    ),
+                ),
+                QueryRequest(
+                    query=query_vector,
+                    limit=1,
+                    with_payload=True,
+                    filter=Filter(
+                        must=[
+                            FieldCondition(
+                                key="answer_version",
+                                match=MatchValue(value=_ANSWER_CACHE_VERSION),
+                            )
+                        ],
+                        must_not=[
+                            FieldCondition(
+                                key="verified",
+                                match=MatchValue(value=True),
+                            )
+                        ],
+                    ),
+                ),
+            ],
         )
         if (
             verified_results.points
@@ -232,27 +280,6 @@ def lookup(query: str, query_vector: list[float] | None = None) -> dict | None:
                 point.score,
             )
             return cached_result
-
-        results = client.query_points(
-            collection_name=s.semantic_cache_collection,
-            query=query_vector,
-            limit=1,
-            with_payload=True,
-            query_filter=Filter(
-                must=[
-                    FieldCondition(
-                        key="answer_version",
-                        match=MatchValue(value=_ANSWER_CACHE_VERSION),
-                    )
-                ],
-                must_not=[
-                    FieldCondition(
-                        key="verified",
-                        match=MatchValue(value=True),
-                    )
-                ],
-            ),
-        )
 
         if not results.points:
             _record_event("miss")
@@ -334,11 +361,7 @@ def lookup_exact(query: str) -> dict | None:
             ),
             None,
         )
-        # BUG (perf): `_read_kb_version()` sits inside the generator condition, so
-        # it is re-evaluated for EVERY candidate point = one Supabase round trip
-        # per point (up to 32). This runs once per second while waiting on the
-        # single-flight lock. lookup() does it right: read the version once
-        # before the loop. Fix: `kb_version = _read_kb_version()` above this line.
+        kb_version = None if verified_point else _read_kb_version()
         point = verified_point or next(
             (
                 candidate for candidate in points
@@ -346,7 +369,7 @@ def lookup_exact(query: str) -> dict | None:
                 and (candidate.payload or {}).get("answer_version")
                 == _ANSWER_CACHE_VERSION
                 and (candidate.payload or {}).get("kb_version", -1)
-                == _read_kb_version()
+                == kb_version
             ),
             None,
         )

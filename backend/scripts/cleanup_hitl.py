@@ -8,7 +8,7 @@ Add --apply to actually delete (default is a dry run that only lists them).
 
 import sys
 
-from app.services import bm25, vectorstore
+from app.services import knowledge, vectorstore
 from app.services.supabase_client import get_supabase
 
 
@@ -47,14 +47,10 @@ def main() -> None:
     for doc_id in orphans:
         vectorstore.delete_document_chunks(doc_id)
         print(f"Deleted {doc_id}")
-    # BUG: rebuild_index() only rebuilds THIS script's local index, which dies when
-    # the script exits. The running backend instances are never told the knowledge
-    # base changed (no version bump) and the generated semantic cache is not
-    # flushed, so deleted HITL answers can keep appearing in cached answers and
-    # in live BM25 results until each instance's 15-minute self-heal rebuild.
-    # Use bm25.rebuild_and_publish() instead.
-    bm25.rebuild_index()
-    print(f"\nDone. Removed {len(orphans)} orphaned answer(s) and rebuilt BM25.")
+    # Tell the running backend instances (version bump) and flush cached
+    # generated answers — a local-only rebuild would die with this script.
+    knowledge.publish_change()
+    print(f"\nDone. Removed {len(orphans)} orphaned answer(s) and notified the backend.")
 
 
 if __name__ == "__main__":

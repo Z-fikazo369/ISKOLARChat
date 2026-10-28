@@ -34,9 +34,10 @@ Required accounts/keys:
    every file in `supabase/` in numeric order in the SQL Editor first.
 2. **Qdrant Cloud** — free cluster at cloud.qdrant.io.
 3. **Cohere** — trial key at dashboard.cohere.com.
-4. **LLM provider** — an OpenRouter API key. The same `LLM_MODEL` is used for
-   chat, relevance grading, and image questions; there is no per-request model
-   selector or separate grader model.
+4. **LLM provider** — an OpenRouter API key. `LLM_MODEL` is used for chat,
+   relevance grading, and image questions unless the optional
+   `LLM_FAST_MODEL` (classify/rewrite) or `LLM_GRADER_MODEL` is set; there is
+   no per-request model selector.
 5. **Moondream** (optional) — image captioning; skipped if key is empty.
 
 ## Run
@@ -64,8 +65,8 @@ check OpenRouter's current model catalog before relying on that. Prompts and
 retrieved document context are sent to OpenRouter and its upstream provider.
 Do not put the API key in frontend environment variables or commit it.
 
-Remove old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, `VISION_MODEL`,
-and `LLM_FALLBACK_MODELS` entries; this setup uses only `LLM_MODEL`.
+Old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, `VISION_MODEL`, and
+`LLM_FALLBACK_MODELS` entries are ignored and can be removed.
 
 If OpenRouter returns HTTP 429, check its free-model limits and availability.
 The backend does not retry automatically because quota retry delays may be
@@ -104,9 +105,21 @@ check the OpenRouter key and account settings.
   backend cache metrics endpoints. Cache-hit counts indicate when the agent
   pipeline was skipped; they are not an exact count of Gemini tokens saved.
 
+## Architecture v2 switches
+
+Latency/scalability features (local JWT auth, fast LLM lane, Qdrant native
+hybrid search, reranker grading) are opt-in `.env` switches that default to
+the original behavior. See [docs/ARCHITECTURE_V2.md](../docs/ARCHITECTURE_V2.md)
+for every switch, the recommended rollout order, and rollback procedures.
+
 ## Endpoints
 
 - `POST /api/chat` — student question → agentic RAG answer or HITL escalation
+- `POST /api/chat/stream` — same, streamed as Server-Sent Events
+- `POST /api/chat/file` — question about an attached PDF/DOCX/TXT/image (never ingested)
+- `POST /api/chat/escalate` — student forwards a partial answer to the admins
+- `GET|DELETE /api/admin/cache` — semantic cache metrics / clear generated entries (admin)
+- `POST /api/hitl/{id}/reject`, `DELETE /api/hitl/{id}`, `DELETE /api/hitl/pending` — HITL queue management (admin)
 - `POST /api/documents/{id}/ingest` — queue an uploaded PDF for ingestion (admin)
 - `DELETE /api/documents/{id}` — remove file + vectors + DB row (admin)
 - `POST /api/hitl/{id}/resolve` — answer an escalated query and re-ingest it (admin)

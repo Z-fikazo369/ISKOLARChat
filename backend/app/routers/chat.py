@@ -87,8 +87,6 @@ def chat(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))) -> Cha
         sources=result.get("sources", []),
         escalated=result.get("escalated", False),
         request_id=result.get("request_id"),
-        # BUG: always False. run_agent() uses the compiled LangGraph, which drops
-        # the undeclared `partial` key (see AgentState in agent/graph.py).
         partial=result.get("partial", False),
     )
 
@@ -116,16 +114,8 @@ def chat_stream(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15)))
                 history=[m.model_dump() for m in body.history],
                 conversation_id=str(body.conversation_id) if body.conversation_id else None,
             ):
-                etype = event["event"]
-                payload = event["data"]
                 # SSE format: "event: <type>\ndata: <json>\n\n"
-                # DEAD CODE: both branches are identical (json.dumps(payload)),
-                # so the isinstance check does nothing.
-                if isinstance(payload, str):
-                    data_str = json.dumps(payload)
-                else:
-                    data_str = json.dumps(payload)
-                yield f"event: {etype}\ndata: {data_str}\n\n"
+                yield f"event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
         except Exception as exc:
             logger.exception("Stream failed for user %s", user["id"])
             detail = json.dumps({"detail": _upstream_error_message(exc)})
@@ -287,47 +277,46 @@ def _mime_for(filename: str) -> str:
     return "image/jpeg"
 
 
+def _answer_with_moondream(data: bytes, q: str) -> tuple[str, str]:
+    """Fallback: Moondream VQA (fine for photos, weak on dense documents),
+    then the main LLM phrases the answer."""
+    visual_answer = caption.query_image(data, q)
+    if visual_answer is None:
+        raise RuntimeError("Moondream image analysis returned no answer")
+    return llm.chat(
+        [
+            {"role": "system", "content": _IMAGE_PERSONA},
+            {
+                "role": "user",
+                "content": (
+                    f"Student's question about the image: {q}\n\n"
+                    f"A vision model's analysis of the image: {visual_answer}"
+                ),
+            },
+        ]
+    )
+
+
 def _answer_about_image(filename: str, data: bytes, question: str) -> ChatResponse:
     import base64
 
     s = get_settings()
     q = question.strip() or "Summarize what this image shows or says."
 
-    if s.vision_model:
-        # Strong VLM via OpenRouter — handles document photos/OCR properly
-        data_url = f"data:{_mime_for(filename or '')};base64,{base64.b64encode(data).decode()}"
-        try:
-            answer, reasoning = llm.ask_about_image(q, data_url, system=_IMAGE_PERSONA)
-        except Exception as exc:
-            logger.exception("Vision-model image analysis failed")
+    # The main LLM's vision handles document photos/OCR properly; Moondream
+    # (when configured) is the fallback if that call fails.
+    data_url = f"data:{_mime_for(filename or '')};base64,{base64.b64encode(data).decode()}"
+    try:
+        answer, reasoning = llm.ask_about_image(q, data_url, system=_IMAGE_PERSONA)
+    except Exception as exc:
+        logger.exception("Vision-model image analysis failed")
+        if not s.moondream_api_key:
             raise HTTPException(503, _upstream_error_message(exc)) from exc
-    # DEAD CODE: unreachable. `s.vision_model` is set from llm_model in config.py,
-    # so it is never empty and the `if` above always wins. The Moondream VQA
-    # fallback (and caption.query_image) can never run.
-    elif s.moondream_api_key:
-        # Fallback: Moondream VQA (fine for photos, weak on dense documents)
-        visual_answer = caption.query_image(data, q)
-        if visual_answer is None:
-            logger.warning("Moondream image analysis returned no answer")
-            raise HTTPException(503, _UPSTREAM_ERROR)
         try:
-            answer, reasoning = llm.chat(
-                [
-                    {"role": "system", "content": _IMAGE_PERSONA},
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Student's question about the image: {q}\n\n"
-                            f"A vision model's analysis of the image: {visual_answer}"
-                        ),
-                    },
-                ]
-            )
-        except Exception as exc:
-            logger.exception("Image-chat LLM call failed")
-            raise HTTPException(503, _upstream_error_message(exc)) from exc
-    else:
-        raise HTTPException(422, "Image understanding is not enabled on this server.")
+            answer, reasoning = _answer_with_moondream(data, q)
+        except Exception as fallback_exc:
+            logger.exception("Moondream image fallback failed")
+            raise HTTPException(503, _upstream_error_message(exc)) from fallback_exc
 
     return ChatResponse(
         answer=answer,

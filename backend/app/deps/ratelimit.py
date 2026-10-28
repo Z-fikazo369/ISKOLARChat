@@ -11,7 +11,7 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, status
 
 from ..config import get_settings
 from ..services.supabase_client import get_supabase
@@ -100,27 +100,5 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60):
     def dependency(user: dict = Depends(get_current_user)) -> dict:
         _check(scope, user["id"], max_requests, window_seconds)
         return user
-
-    return dependency
-
-
-# DEAD CODE: rate_limit_ip is not used by any router (only rate_limit is).
-def rate_limit_ip(scope: str, max_requests: int, window_seconds: int = 60):
-    """Like rate_limit but keyed by client IP — for endpoints that are public
-    by design (no login) yet still trigger paid LLM/embedding calls."""
-
-    def dependency(request: Request) -> None:
-        if get_settings().trust_proxy_headers:
-            # Behind a reverse proxy, request.client.host is the PROXY's
-            # address — every visitor would share one bucket. Only trust the
-            # forwarded chain when explicitly configured, because the header
-            # is client-spoofable otherwise.
-            ip = (
-                request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-                or "unknown"
-            )
-        else:
-            ip = request.client.host if request.client else "unknown"
-        _check(scope, ip, max_requests, window_seconds)
 
     return dependency

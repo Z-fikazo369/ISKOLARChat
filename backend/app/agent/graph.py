@@ -3,6 +3,9 @@
 decompose → retrieve (hybrid + RRF) → grade G(ci) → route:
   • enough relevant context  → generate (grounded answer with references)
   • G(ci)=0 for all chunks   → escalate (HITL row in chat_requests)
+
+G(ci) is computed by the LLM grader, by Cohere Rerank, or by both
+(RELEVANCE_GRADER=llm|rerank|hybrid); routing is the same in every mode.
 """
 
 import logging
@@ -15,7 +18,7 @@ from uuid import uuid4
 from langgraph.graph import END, StateGraph
 
 from ..config import get_settings
-from ..services import llm, retrieval
+from ..services import llm, rerank, retrieval
 from ..services.embeddings import embed_query
 from ..services.semantic_cache import (
     cache_lock_key,
@@ -60,7 +63,12 @@ _NON_STANDALONE_CACHE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CACHE_LOCK_WAIT_SECONDS = 600
+# How long a request waits for an identical in-flight question before it
+# computes the answer itself (a sync route holds a worker thread meanwhile),
+# and how long a cache-fill lock survives if its owner crashes.
+_CACHE_LOCK_WAIT_SECONDS = max(0.0, get_settings().semantic_cache_lock_wait_seconds)
+_CACHE_LOCK_LEASE_SECONDS = max(30, get_settings().semantic_cache_lock_lease_seconds)
+_CACHE_LOCK_POLL_SECONDS = 0.5
 
 
 class AgentState(TypedDict, total=False):
@@ -85,13 +93,11 @@ class AgentState(TypedDict, total=False):
     request_id: str | None
     # Semantic cache: carry the query embedding so we don't re-embed for store
     _cache_vector: list[float] | None
-    # BUG: `partial` and `graded_candidates` are returned by generate() / grade()
-    # but are NOT declared in this schema. LangGraph silently DROPS undeclared
-    # keys, so on the compiled graph (run_agent -> POST /api/chat) `partial` is
-    # always missing and the response says partial=False even when the answer
-    # ended with [PARTIAL]. (stream_agent computes `partial` itself, so
-    # /api/chat/stream is fine; /compare calls the nodes directly, also fine.)
-    # Fix: add `partial: bool` and `graded_candidates: list[dict]` here.
+    # Every key a node returns must be declared here: LangGraph silently drops
+    # undeclared keys from node updates.
+    partial: bool                  # answer flagged [PARTIAL] by the generator
+    graded_candidates: list[dict]  # every candidate with its grade_score (/compare)
+    grader: str                    # which grader produced G(ci): llm / rerank / hybrid-llm
 
 
 def _timed_node(stage: str, node):
@@ -160,6 +166,7 @@ def classify_and_decompose(state: AgentState) -> AgentState:
     ):
         return {}
 
+    s = get_settings()
     question = state["question"]
     convo = _history_text(state.get("history") or [])
     user_content = (
@@ -204,8 +211,9 @@ def classify_and_decompose(state: AgentState) -> AgentState:
             },
             {"role": "user", "content": user_content},
         ],
-        model=get_settings().grader_model,
-        effort="low",
+        model=s.llm_fast_model,
+        effort=s.llm_fast_effort,
+        lane="fast",
     )
 
     intent = result.get("intent") if isinstance(result, dict) else None
@@ -221,7 +229,7 @@ def classify_and_decompose(state: AgentState) -> AgentState:
 
     # Build sub_queries with the same dedup/cap logic the old decompose used.
     raw_queries = [q for q in queries if isinstance(q, str)] if isinstance(queries, list) else []
-    max_queries = min(5, max(1, get_settings().max_sub_queries))
+    max_queries = min(5, max(1, s.max_sub_queries))
     # Always include the original standalone question as sub-query #1 so
     # retrieval never relies solely on LLM-paraphrased variants.
     seen = {standalone.casefold()}
@@ -265,8 +273,15 @@ def chitchat(state: AgentState) -> AgentState:
 
 
 # ── Phase 3: hybrid retrieval + RRF ──────────────────────────────────────────
+def _uses_reranker() -> bool:
+    return get_settings().relevance_grader in ("rerank", "hybrid")
+
+
 def retrieve(state: AgentState) -> AgentState:
-    return {"candidates": retrieval.hybrid_search(state["sub_queries"])}
+    s = get_settings()
+    # With a reranker, retrieve a wider pool and let it pick the final top-K.
+    limit = max(s.rerank_candidates, s.final_top_k) if _uses_reranker() else s.final_top_k
+    return {"candidates": retrieval.hybrid_search(state["sub_queries"], limit=limit)}
 
 
 # ── Step 1: relevance grading G(ci) ──────────────────────────────────────────
@@ -274,8 +289,58 @@ def grade(state: AgentState) -> AgentState:
     s = get_settings()
     candidates = state["candidates"]
     if not candidates:
-        return {"relevant": []}
+        return {"relevant": [], "graded_candidates": []}
 
+    if _uses_reranker():
+        try:
+            return _grade_with_reranker(
+                state, candidates, hybrid=s.relevance_grader == "hybrid"
+            )
+        except Exception:
+            logger.exception("Reranker failed; falling back to the LLM grader")
+        # The LLM grader sees the same number of chunks it always has.
+        candidates = candidates[: s.final_top_k]
+    return _grade_with_llm(state, candidates)
+
+
+def _grade_with_reranker(
+    state: AgentState, candidates: list[dict], hybrid: bool
+) -> AgentState:
+    """G(ci) from Cohere Rerank: chunks scoring >= RERANK_THRESHOLD pass.
+
+    hybrid: when the best rerank score is borderline (between
+    RERANK_FLOOR_SCORE and RERANK_CONFIDENT_SCORE) the LLM grader makes the
+    final call on the reranked top-K, so hard cases keep LLM-level judgment
+    while clear passes and clear misses skip the LLM call."""
+    s = get_settings()
+    question = state.get("standalone_question") or state["question"]
+    ranked = rerank.rerank(question, candidates, s.final_top_k)
+    # grade_score carries the rerank score so routing, logs, and /compare work
+    # unchanged.
+    graded = [{**c, "grade_score": c["rerank_score"]} for c in ranked]
+    top_score = graded[0]["grade_score"] if graded else 0.0
+    trace_id = state.get("trace_id", "unknown")
+
+    if hybrid and s.rerank_floor_score <= top_score < s.rerank_confident_score:
+        logger.info(
+            "rerank_summary trace_id=%s candidates=%d top=%.3f decision=llm_grader",
+            trace_id, len(candidates), top_score,
+        )
+        return {**_grade_with_llm(state, ranked), "grader": "hybrid-llm"}
+
+    # floor <= threshold, so a top score below the floor passes nothing and
+    # the question escalates.
+    relevant = [c for c in graded if c["grade_score"] >= s.rerank_threshold]
+    logger.info(
+        "rerank_summary trace_id=%s candidates=%d relevant=%d top=%.3f threshold=%.2f",
+        trace_id, len(candidates), len(relevant), top_score, s.rerank_threshold,
+    )
+    return {"relevant": relevant, "graded_candidates": graded, "grader": "rerank"}
+
+
+def _grade_with_llm(state: AgentState, candidates: list[dict]) -> AgentState:
+    """G(ci) from the LLM grader (original rubric and fallbacks)."""
+    s = get_settings()
     listing = "\n\n".join(
         f"[{i}] {c['text'][:1200]}" for i, c in enumerate(candidates)
     )
@@ -315,8 +380,9 @@ def grade(state: AgentState) -> AgentState:
                 ),
             },
         ],
-        model=s.grader_model,
-        effort="medium",
+        model=s.llm_grader_model,
+        effort=s.llm_grader_effort,
+        lane="fast",
     )
 
     # Grade every chunk once; keep (score, chunk) so the fallback below can
@@ -353,15 +419,8 @@ def grade(state: AgentState) -> AgentState:
         {**c, "grade_score": sc} for sc, c in scored
     ]
 
-    # NOTE: "graded_candidates" below is dropped by LangGraph when this node runs
-    # inside the compiled graph (see BUG on AgentState). Only /compare sees it.
     if relevant:
-        return {"relevant": relevant, "graded_candidates": graded_candidates}
-
-    # DEAD CODE: an empty `candidates` already returned at the top of grade(),
-    # so this branch can never run.
-    if not candidates:
-        return {"relevant": [], "graded_candidates": []}
+        return {"relevant": relevant, "graded_candidates": graded_candidates, "grader": "llm"}
 
     if parsed == 0:
         # The grader itself failed (malformed JSON after chat_json's retries,
@@ -373,7 +432,11 @@ def grade(state: AgentState) -> AgentState:
             "candidates by retrieval rank",
             s.final_top_k,
         )
-        return {"relevant": candidates[: s.final_top_k], "graded_candidates": graded_candidates}
+        return {
+            "relevant": candidates[: s.final_top_k],
+            "graded_candidates": graded_candidates,
+            "grader": "llm",
+        }
 
     # No chunk met the strict "directly answers" threshold (common for broad
     # queries like "enrollment of isu"), but the grader DID produce scores.
@@ -403,6 +466,7 @@ def grade(state: AgentState) -> AgentState:
                 {**c, "grade_score": sc} for sc, c in positives[: s.final_top_k]
             ],
             "graded_candidates": graded_candidates,
+            "grader": "llm",
         }
 
     # No chunk scored >= FALLBACK_FLOOR — the knowledge base either doesn't
@@ -416,7 +480,7 @@ def grade(state: AgentState) -> AgentState:
         top_score,
         len(candidates),
     )
-    return {"relevant": [], "graded_candidates": graded_candidates}
+    return {"relevant": [], "graded_candidates": graded_candidates, "grader": "llm"}
 
 
 # ── Step 2: routing decision ─────────────────────────────────────────────────
@@ -451,8 +515,6 @@ def generate(state: AgentState) -> AgentState:
         "reasoning": reasoning,
         "sources": sources,
         "escalated": False,
-        # BUG: "partial" is not in AgentState, so it is dropped when this node
-        # runs inside the compiled graph -> /api/chat never reports partial=True.
         "partial": partial,
     }
 
@@ -649,14 +711,19 @@ def _store_cache_result(
 
 
 def _claim_cache_request(question: str, trace_id: str):
-    """Claim a cross-instance cache-fill lease or wait for the owner's result."""
+    """Claim a cross-instance cache-fill lease or wait for the owner's result.
+
+    Returns (key, token, cached): a token means this request owns the lease;
+    `cached` is the owner's saved answer. After _CACHE_LOCK_WAIT_SECONDS
+    without either, returns (None, None, None) and the caller computes the
+    answer itself — a slow or crashed owner must never stall other students."""
     key = cache_lock_key(question)
     token = uuid4()
     deadline = monotonic() + _CACHE_LOCK_WAIT_SECONDS
 
     while True:
         try:
-            if claim_request_lock(key, token, lease_seconds=_CACHE_LOCK_WAIT_SECONDS):
+            if claim_request_lock(key, token, lease_seconds=_CACHE_LOCK_LEASE_SECONDS):
                 logger.info("semantic_cache_lock_acquired trace_id=%s", trace_id)
                 return key, token, None
         except Exception:
@@ -672,15 +739,12 @@ def _claim_cache_request(question: str, trace_id: str):
             return key, None, cached
 
         if monotonic() >= deadline:
-            raise TimeoutError(
-                "Timed out waiting for an identical question to finish processing."
+            logger.info(
+                "semantic_cache_wait_timeout trace_id=%s; computing the answer directly",
+                trace_id,
             )
-        # RISK: this blocks a FastAPI threadpool thread (default pool ~40) for up
-        # to _CACHE_LOCK_WAIT_SECONDS (600s), polling Qdrant + Supabase every 1s.
-        # A burst of identical slow questions can exhaust the pool and stall
-        # unrelated requests. Consider a much shorter wait (30-60s) and then
-        # fall through to computing the answer normally.
-        sleep(1.0)
+            return None, None, None
+        sleep(_CACHE_LOCK_POLL_SECONDS)
 
 
 def _release_cache_request(key: str | None, token) -> None:
@@ -764,8 +828,6 @@ def run_agent(
                             "escalated": cached.get("escalated", False),
                             "partial": cached.get("partial", False),
                         }
-        except TimeoutError:
-            raise
         except Exception:
             logger.exception("Semantic cache check failed; proceeding with full pipeline")
 
@@ -1123,8 +1185,5 @@ def stream_agent(
         yield from _stream_agent_pipeline(
             state, trace_id, started, cacheable, cache_query, cache_vector
         )
-    except TimeoutError:
-        logger.warning("semantic_cache_wait_timeout trace_id=%s", trace_id)
-        raise
     finally:
         _release_cache_request(cache_key, cache_token)

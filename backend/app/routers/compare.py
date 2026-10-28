@@ -30,6 +30,7 @@ from ..agent.baseline import run_baseline
 from ..config import get_settings
 from ..deps.auth import require_admin
 from ..deps.ratelimit import rate_limit
+from ..services import retrieval
 
 router = APIRouter(prefix="/api", tags=["compare"])
 
@@ -48,9 +49,12 @@ def _round(value) -> float | None:
 def _chunk_view(chunks: list[dict]) -> list[dict]:
     """Normalize chunks into a UI-friendly shape, exposing whichever retrieval
     scores are present so the comparison stays transparent:
-      • semantic_score — Qdrant cosine similarity (naive top-K)
+      • semantic_score — Qdrant cosine similarity (naive top-K; agentic chunks
+                         found by the semantic stream)
+      • bm25_score     — keyword score (agentic chunks found by BM25)
       • rrf_score      — Reciprocal Rank Fusion score (agentic candidates)
-      • grade_score    — LLM relevance grade G(ci) (agentic graded chunks)
+      • grade_score    — relevance grade G(ci) (agentic graded chunks; LLM
+                         rubric or rerank score, see grading.grader)
     """
     out = []
     for i, c in enumerate(chunks, start=1):
@@ -62,9 +66,10 @@ def _chunk_view(chunks: list[dict]) -> list[dict]:
                 "page": c.get("page"),
                 "source": c.get("source"),
                 "text": c.get("text", ""),
-                # BUG: for agentic candidates "score" may be a raw BM25 score
-                # (see _rrf_merge in services/retrieval.py), not cosine similarity.
-                "semantic_score": _round(c.get("score")),
+                # Naive chunks carry Qdrant's raw "score"; fused agentic chunks
+                # carry per-stream scores (see _rrf_merge).
+                "semantic_score": _round(c.get("semantic_score", c.get("score"))),
+                "bm25_score": _round(c.get("bm25_score")),
                 "rrf_score": _round(c.get("rrf_score")),
                 "grade_score": _round(c.get("grade_score")),
             }
@@ -135,8 +140,16 @@ def _run_agentic(question: str) -> dict:
         "escalated": escalated,
         "route_decision": route_decision,
         "grading": {
-            "threshold": s.relevance_threshold,
-            "grader_model": s.grader_model,
+            # "llm", "rerank", or "hybrid-llm" (rerank was borderline, LLM decided)
+            "grader": state.get("grader", "llm"),
+            "threshold": (
+                s.rerank_threshold
+                if state.get("grader") == "rerank"
+                else s.relevance_threshold
+            ),
+            "grader_model": (
+                s.rerank_model if state.get("grader") == "rerank" else s.grader_model
+            ),
             "min_relevant_chunks": s.min_relevant_chunks,
         },
     }
@@ -178,5 +191,7 @@ def compare(body: CompareRequest, _admin: dict = Depends(require_admin)) -> dict
             "relevance_threshold": s.relevance_threshold,
             "embed_model": s.embed_model,
             "llm_model": s.llm_model,
+            "retrieval_mode": retrieval.active_mode(),
+            "relevance_grader": s.relevance_grader,
         },
     }

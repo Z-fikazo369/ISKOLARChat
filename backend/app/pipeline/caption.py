@@ -20,11 +20,20 @@ _QUERY_URL = "https://api.moondream.ai/v1/query"
 _MIN_IMAGE_BYTES = 5_000
 
 
+def _mime_type(image_bytes: bytes) -> str:
+    """Detect the format from the file signature (PDF-embedded images and
+    student uploads can be PNG/WEBP/GIF, not only JPEG)."""
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if image_bytes[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/jpeg"
+
+
 def _data_url(image_bytes: bytes) -> str:
-    # RISK: always labels the bytes image/jpeg, even for PNG/WEBP (PDF-embedded
-    # images and student uploads can be either). chat.py::_mime_for does this
-    # correctly; a mismatched MIME may make Moondream reject or misread the image.
-    return f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode()}"
+    return f"data:{_mime_type(image_bytes)};base64,{base64.b64encode(image_bytes).decode()}"
 
 
 def caption_image(image_bytes: bytes) -> str | None:
@@ -47,10 +56,9 @@ def caption_image(image_bytes: bytes) -> str | None:
         return None
 
 
-# DEAD CODE: only caller is the Moondream branch in routers/chat.py, which is
-# unreachable (see BUG on Settings.vision_model in config.py).
 def query_image(image_bytes: bytes, question: str) -> str | None:
-    """Visual question answering — used for student-attached images."""
+    """Visual question answering — fallback for student-attached images when
+    the main vision model call fails."""
     s = get_settings()
     if not s.moondream_api_key:
         return None

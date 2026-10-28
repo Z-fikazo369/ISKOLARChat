@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from ..deps.auth import require_admin
 from ..pipeline.ingest import ingest_hitl_answer
-from ..services import bm25, vectorstore
+from ..services import knowledge, vectorstore
 from ..services.semantic_cache import (
     remove_verified_answer,
     store as cache_store,
@@ -164,16 +164,16 @@ def delete_request(request_id: str, _admin: dict = Depends(require_admin)) -> di
         ) from exc
 
     # Forget the ingested answer (no-op if the query was never answered).
-    # BUG: a failure here is only logged and the request row is deleted anyway
-    # below. The docstring promises the system "stops remembering" the query, but
-    # if Qdrant/BM25 cleanup fails the hitl_<id> chunk stays in the knowledge base
-    # with no chat_requests row left to retry from (scripts/cleanup_hitl.py is the
-    # only way to find it). Fix: return 503 here, like remove_verified_answer above.
+    # Must succeed BEFORE the row is deleted: once the row is gone, nothing
+    # points at the hitl_<id> chunk anymore and it could never be retried.
     try:
         vectorstore.delete_document_chunks(f"hitl_{request_id}")
-        bm25.rebuild_and_publish()
-    except Exception:
+        knowledge.publish_change()
+    except Exception as exc:
         logger.exception("Knowledge-base cleanup failed for HITL query %s", request_id)
+        raise HTTPException(
+            503, "Couldn't remove the answer from the knowledge base. Please retry."
+        ) from exc
 
     try:
         sb.table("chat_requests").delete().eq("id", request_id).execute()

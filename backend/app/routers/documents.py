@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..deps.auth import require_admin
 from ..pipeline.ingest import BUCKET
-from ..services import bm25, vectorstore
+from ..services import knowledge, vectorstore
 from ..services.supabase_client import get_supabase
 
 logger = logging.getLogger(__name__)
@@ -103,8 +103,8 @@ def delete_document(document_id: str, _admin: dict = Depends(require_admin)) -> 
         ) from exc
 
     try:
-        bm25.rebuild_and_publish()
+        knowledge.publish_change()
     except Exception:
-        logger.exception("BM25 rebuild failed after deleting document %s", document_id)
+        logger.exception("Knowledge-base refresh failed after deleting document %s", document_id)
 
     return {"status": "deleted"}

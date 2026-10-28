@@ -37,11 +37,9 @@ def chunk_text(text: str) -> list[str]:
         nonlocal current
         if current:
             chunks.append(" ".join(current))
-            # BUG: when CHUNK_OVERLAP_WORDS=0, `current[-0:]` is `current[0:]` --
-            # the WHOLE list, not an empty one. Every chunk then carries all
-            # previous words (reproduced: size=50, overlap=0 gives chunks of
-            # 30, 60, 90 ... 240 words). Fix: `current[-overlap:] if overlap else []`.
-            current = current[-overlap:]  # overlap carried into the next chunk
+            # Overlap carried into the next chunk. `current[-0:]` would be the
+            # WHOLE list, so overlap=0 needs its own case.
+            current = current[-overlap:] if overlap > 0 else []
 
     for para in paragraphs:
         words = para.split()

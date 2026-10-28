@@ -1,7 +1,12 @@
 """LLM access via any OpenAI-compatible endpoint (OpenRouter, Gemini, Groq, ...).
 
-DeepSeek R1 emits chain-of-thought either in a `reasoning` field or inside
+Reasoning models emit chain-of-thought either in a `reasoning` field or inside
 <think>...</think> tags; helpers below separate reasoning from the answer.
+
+Calls are split into two capacity lanes so short preparation calls (classify,
+grade) never wait behind long streaming answers:
+  "main" — answer generation, file/image questions (LLM_MAX_CONCURRENT_REQUESTS)
+  "fast" — classify/decompose and grading (LLM_FAST_MAX_CONCURRENT_REQUESTS)
 """
 
 import json
@@ -18,6 +23,8 @@ from ..config import get_settings
 logger = logging.getLogger(__name__)
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
 
 
 class LLMCapacityError(RuntimeError):
@@ -25,15 +32,18 @@ class LLMCapacityError(RuntimeError):
 
 
 @lru_cache
-def _capacity_gate() -> threading.BoundedSemaphore:
-    limit = min(64, max(1, get_settings().llm_max_concurrent_requests))
-    return threading.BoundedSemaphore(limit)
+def _capacity_gate(lane: str = "main") -> threading.BoundedSemaphore:
+    s = get_settings()
+    configured = (
+        s.llm_fast_max_concurrent_requests if lane == "fast" else s.llm_max_concurrent_requests
+    )
+    return threading.BoundedSemaphore(min(256, max(1, configured)))
 
 
 @contextmanager
-def _provider_slot():
+def _provider_slot(lane: str = "main"):
     timeout = max(0.0, get_settings().llm_queue_timeout_seconds)
-    gate = _capacity_gate()
+    gate = _capacity_gate(lane)
     if not gate.acquire(timeout=timeout):
         raise LLMCapacityError(
             "AI provider capacity is busy; please retry shortly."
@@ -81,7 +91,7 @@ def _extra_body(effort: str | None = None) -> dict:
 def _create_completion(
     model: str | None, messages: list[dict], temperature: float, extra: dict
 ):
-    """Call the one configured model; provider failures are handled by callers."""
+    """Call the configured model; provider failures are handled by callers."""
     return _client().chat.completions.create(
         model=model or get_settings().llm_model,
         messages=messages,
@@ -95,11 +105,12 @@ def chat(
     model: str | None = None,
     temperature: float = 0.2,
     effort: str | None = None,
+    lane: str = "main",
 ) -> tuple[str, str]:
     """Returns (answer, reasoning). `effort` ('low'/'medium'/'high') controls
     how much the model thinks before answering when the provider supports it."""
     extra = _extra_body(effort)
-    with _provider_slot():
+    with _provider_slot(lane):
         resp = _create_completion(model, messages, temperature, extra)
     msg = resp.choices[0].message
     content = msg.content or ""
@@ -133,6 +144,49 @@ def ask_about_image(question: str, image_data_url: str, system: str | None = Non
     return content, (getattr(msg, "reasoning", None) or "").strip()
 
 
+def _partial_tag_suffix(text: str, tag: str) -> int:
+    """Length of the longest suffix of `text` that could be the start of `tag`."""
+    for size in range(min(len(tag) - 1, len(text)), 0, -1):
+        if text.endswith(tag[:size]):
+            return size
+    return 0
+
+
+class _ThinkTagFilter:
+    """Removes <think>...</think> from a token stream, including tags that are
+    split across chunks ("<thi" + "nk>"): a possible partial tag at the end of
+    a chunk is held back until the next chunk shows whether it is one."""
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._pending = ""
+
+    def feed(self, text: str) -> str:
+        data = self._pending + text
+        self._pending = ""
+        visible: list[str] = []
+        i = 0
+        while i < len(data):
+            tag = _THINK_CLOSE if self._in_think else _THINK_OPEN
+            found = data.find(tag, i)
+            if found == -1:
+                rest = data[i:]
+                held = _partial_tag_suffix(rest, tag)
+                if not self._in_think:
+                    visible.append(rest[: len(rest) - held])
+                self._pending = rest[len(rest) - held:] if held else ""
+                break
+            if not self._in_think:
+                visible.append(data[i:found])
+            i = found + len(tag)
+            self._in_think = not self._in_think
+        return "".join(visible)
+
+    def flush(self) -> str:
+        pending, self._pending = self._pending, ""
+        return "" if self._in_think else pending
+
+
 def chat_stream(
     messages: list[dict],
     model: str | None = None,
@@ -146,57 +200,28 @@ def chat_stream(
     Must be called from a synchronous thread (FastAPI threadpool is fine).
     The capacity slot is held for the entire stream duration."""
     extra = _extra_body(effort)
-    gate = _capacity_gate()
-    timeout = max(0.0, get_settings().llm_queue_timeout_seconds)
-    if not gate.acquire(timeout=timeout):
-        raise LLMCapacityError(
-            "AI provider capacity is busy; please retry shortly."
-        )
-    try:
-        stream = _client().chat.completions.create(
+    with _provider_slot("main"):
+        # Context manager closes the provider connection even when the client
+        # disconnects mid-answer and this generator is closed early.
+        with _client().chat.completions.create(
             model=model or get_settings().llm_model,
             messages=messages,
             temperature=temperature,
             extra_body=extra,
             stream=True,
-        )
-
-        # Filter out <think>...</think> blocks that arrive across chunks.
-        in_think = False
-        for chunk in stream:
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if not delta:
-                continue
-            text = delta.content or ""
-            if not text:
-                continue
-            # Handle <think> tags that may span multiple chunks
-            # BUG: only handles the *content* of a think block spanning chunks.
-            # If the TAG itself is split across two chunks ("<thi" + "nk>" or
-            # "</thi" + "nk>"), find() misses it, so the half-tag is yielded to
-            # the student and the reasoning leaks into the visible answer. Needs
-            # a small carry-over buffer for a partial tag at the end of a chunk.
-            buf = ""
-            i = 0
-            while i < len(text):
-                if in_think:
-                    close = text.find("</think>", i)
-                    if close == -1:
-                        break  # rest of chunk is inside think
-                    i = close + len("</think>")
-                    in_think = False
-                else:
-                    open_tag = text.find("<think>", i)
-                    if open_tag == -1:
-                        buf += text[i:]
-                        break
-                    buf += text[i:open_tag]
-                    in_think = True
-                    i = open_tag + len("<think>")
-            if buf:
-                yield buf
-    finally:
-        gate.release()
+        ) as stream:
+            think_filter = _ThinkTagFilter()
+            for chunk in stream:
+                delta = chunk.choices[0].delta if chunk.choices else None
+                text = (delta.content or "") if delta else ""
+                if not text:
+                    continue
+                visible = think_filter.feed(text)
+                if visible:
+                    yield visible
+            tail = think_filter.flush()
+            if tail:
+                yield tail
 
 
 def _first_json_span(text: str) -> str | None:
@@ -218,13 +243,14 @@ def chat_json(
     model: str | None = None,
     retries: int = 1,
     effort: str | None = None,
+    lane: str = "main",
 ) -> dict | list | None:
     """Chat call whose reply is expected to be JSON; tolerates code fences
     and R1 thinking tags. Retries once on a malformed reply (a single grader
     hiccup must not cascade into a wrong routing decision). Returns None if
     parsing still fails."""
     for _ in range(retries + 1):
-        content, _ = chat(messages, model=model, temperature=0.0, effort=effort)
+        content, _ = chat(messages, model=model, temperature=0.0, effort=effort, lane=lane)
         text = content.strip()
         # Strip ONE fence pair anchored to the WHOLE reply. Per-line stripping
         # (re.MULTILINE) corrupted valid JSON whose string values contained

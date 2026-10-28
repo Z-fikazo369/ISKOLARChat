@@ -3,10 +3,16 @@ import logging
 from contextlib import asynccontextmanager
 from contextlib import suppress
 
+import anyio.to_thread
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
-from .config import get_settings, invalid_security_settings, missing_required_settings
+from .config import (
+    get_settings,
+    invalid_feature_settings,
+    invalid_security_settings,
+    missing_required_settings,
+)
 from .routers import (
     admin_applications,
     cache_admin,
@@ -23,6 +29,8 @@ from .workers.document_ingestion import run_document_worker
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+_WARMUP_RETRY_MAX_SECONDS = 60.0
+
 
 def _warm_dependencies() -> None:
     """Synchronous dependency warm-up — run off the event loop (below)."""
@@ -30,37 +38,57 @@ def _warm_dependencies() -> None:
     get_supabase().table("profiles").select("id").limit(1).execute()
     vectorstore.ensure_collection()
     ensure_cache_collection()
-    bm25.sync_if_needed(force=True)
+    if retrieval.configure_mode() == "legacy":
+        # Only legacy retrieval needs the in-memory keyword index.
+        bm25.sync_if_needed(force=True)
+        logger.info("BM25 index ready")
+
+
+async def _warm_until_ready(app: FastAPI) -> None:
+    """Retry warm-up in the background so a dependency that is briefly down at
+    boot doesn't leave the instance permanently not-ready."""
+    delay = 5.0
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(_warm_dependencies)
+        except Exception:
+            logger.exception("Dependency warm-up retry failed; retrying in %.0fs", delay)
+            delay = min(delay * 2, _WARMUP_RETRY_MAX_SECONDS)
+            continue
+        app.state.dependencies_ready = True
+        logger.info("Dependency warm-up succeeded after retry")
+        return
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
+    # Sync routes (chat streams, admin actions) run in this thread pool, and
+    # each streaming answer holds a thread until it finishes.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = max(
+        40, settings.threadpool_max_workers
+    )
     missing = missing_required_settings(settings)
-    invalid = invalid_security_settings(settings)
+    invalid = invalid_security_settings(settings) + invalid_feature_settings(settings)
     app.state.configuration_ready = not missing and not invalid
     app.state.dependencies_ready = False
     app.state.document_worker_task = None
     if missing:
         logger.error("Missing required configuration: %s", ", ".join(missing))
     if invalid:
-        logger.error("Invalid security configuration: %s", ", ".join(invalid))
+        logger.error("Invalid configuration: %s", ", ".join(invalid))
+
+    warmup_task = None
     try:
-        # These are blocking network calls (plus a full BM25 scroll-rebuild) —
-        # running them directly on the event loop would freeze every request
-        # for the whole duration, so push them to a worker thread.
+        # These are blocking network calls (plus a full BM25 scroll-rebuild in
+        # legacy mode) — running them directly on the event loop would freeze
+        # every request for the whole duration, so push them to a worker thread.
         await asyncio.to_thread(_warm_dependencies)
         app.state.dependencies_ready = True
-        logger.info("BM25 index ready")
     except Exception:
-        # BUG: warm-up runs exactly once. If Supabase/Qdrant is briefly down at
-        # boot, dependencies_ready stays False for the whole life of the process
-        # (nothing retries), so /api/health/ready returns 503 forever and a
-        # readiness-gated deploy never receives traffic until someone restarts it.
-        # (BM25 itself recovers lazily via sync_if_needed() on the first search,
-        # but the readiness flag and ensure_collection() are never retried.)
-        # Fix: retry _warm_dependencies in a background task until it succeeds.
-        logger.exception("Startup index build failed — check Qdrant settings")
+        logger.exception("Startup warm-up failed — retrying in the background")
+        warmup_task = asyncio.create_task(_warm_until_ready(app), name="dependency-warmup")
 
     worker_task = None
     if settings.document_worker_enabled:
@@ -72,10 +100,11 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         app.state.dependencies_ready = False
-        if worker_task:
-            worker_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await worker_task
+        for task in (warmup_task, worker_task):
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
         retrieval.shutdown_executor()
 
 
@@ -132,4 +161,10 @@ def readiness(request: Request, response: Response) -> dict:
     ready = all(checks.values())
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return {"status": "ready" if ready else "not_ready", "checks": checks}
+    return {
+        "status": "ready" if ready else "not_ready",
+        "checks": checks,
+        # Confirms which retrieval backend is serving after a switch/rollback.
+        "retrieval_mode": retrieval.active_mode(),
+        "relevance_grader": settings.relevance_grader,
+    }
