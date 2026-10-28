@@ -77,8 +77,17 @@ def _rpc_version(data) -> int:
 
 
 def rebuild_and_publish() -> int:
-    """Rebuild locally, then notify every other backend instance."""
+    """Rebuild locally, then notify every other backend instance.
+
+    Also flushes the semantic cache — the knowledge base changed, so
+    cached answers may now be stale or incomplete."""
     global _known_version, _last_version_check
+    # RISK (race): the index is rebuilt BEFORE the version is bumped. If another
+    # instance upserts + bumps (v -> v+1) between these two lines, this instance
+    # then bumps to v+2 and records _known_version = v+2 below, so sync_if_needed()
+    # sees "up to date" and never rebuilds -- the other instance's chunks stay
+    # missing from this BM25 index until the 15-minute self-heal. Safer: bump
+    # first, then rebuild with rebuild_index(shared_version=version).
     count = rebuild_index()
     version = _rpc_version(
         get_supabase().rpc("bump_knowledge_base_version").execute().data
@@ -86,6 +95,14 @@ def rebuild_and_publish() -> int:
     with _lock:
         _known_version = version
         _last_version_check = time.monotonic()
+
+    # Flush semantic cache (import here to avoid circular dependency)
+    try:
+        from .semantic_cache import flush as flush_cache
+        flush_cache()
+    except Exception:
+        logger.exception("Semantic cache flush failed after KB version bump")
+
     return count
 
 

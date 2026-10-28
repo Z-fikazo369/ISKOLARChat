@@ -104,6 +104,7 @@ def rate_limit(scope: str, max_requests: int, window_seconds: int = 60):
     return dependency
 
 
+# DEAD CODE: rate_limit_ip is not used by any router (only rate_limit is).
 def rate_limit_ip(scope: str, max_requests: int, window_seconds: int = 60):
     """Like rate_limit but keyed by client IP — for endpoints that are public
     by design (no login) yet still trigger paid LLM/embedding calls."""

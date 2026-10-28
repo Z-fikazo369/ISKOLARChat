@@ -3,23 +3,13 @@ import { useNavigate } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import { useAuth } from "../../context/AuthContext";
 import { supabase } from "../../lib/supabaseClient";
-import { apiFetch, apiUpload } from "../../lib/api";
+import { apiFetch, apiUpload, apiStream } from "../../lib/api";
 import {
   Plus, Send, Paperclip, MessageSquare, LogOut,
-  GraduationCap, X, ChevronDown, BookOpen, AlertCircle,
+  GraduationCap, X, BookOpen, AlertCircle,
   Trash2, Menu, ChevronLeft, Check,
 } from "lucide-react";
 
-const MODELS = {
-  flash: { label: "Flash", desc: "Fastest replies", icon: "⚡" },
-  pro: { label: "Pro", desc: "Smartest answers", icon: "🧠" },
-  r1: { label: "Deep Think", desc: "Thorough step-by-step reasoning", icon: "🔬" },
-};
-const EFFORTS = [
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "Max" },
-];
 import { useTitle } from "../../hooks/useTitle";
 import ThemeToggle from "../../components/ThemeToggle";
 
@@ -115,32 +105,12 @@ export default function StudentDashboard() {
       cancelled = true;
     };
   }, [user?.id]);
+
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [attachedFile, setAttachedFile] = useState(null);
   const [hitlToast, setHitlToast] = useState(null); // "admin answered your question" banner
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  // AI model preferences (persisted per browser)
-  const [modelVariant, setModelVariant] = useState(
-    () => localStorage.getItem("ai_model") || "flash"
-  );
-  const [reasoningEffort, setReasoningEffort] = useState(
-    () => localStorage.getItem("ai_effort") || "low"
-  );
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const modelMenuRef = useRef(null);
-
-  // close the model menu when clicking anywhere else
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    const close = (e) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target)) {
-        setModelMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [modelMenuOpen]);
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const textareaRef = useRef(null);
@@ -380,7 +350,7 @@ export default function StudentDashboard() {
 
     const userInput = input.trim();
     const fileToSend = attachedFile;
-    const fileName = attachedFile ? attachedFile.name : null;
+    const fileName = fileToSend ? fileToSend.name : null;
     setInput("");
     setAttachedFile(null);
     setLoading(true);
@@ -463,44 +433,140 @@ export default function StudentDashboard() {
       }
     }
 
+    const aiMsgId = Date.now() + 1;
     let aiMsg;
     try {
-      let res;
       if (fileToSend) {
         // attached file = one-off document Q&A (summarize/explain),
-        // separate from the knowledge-base RAG flow
+        // separate from the knowledge-base RAG flow — not streamed
         const fd = new FormData();
         fd.append("question", userInput);
         fd.append("file", fileToSend);
-        res = await apiUpload("/api/chat/file", fd);
+        const res = await apiUpload("/api/chat/file", fd);
+        aiMsg = {
+          id: aiMsgId,
+          role: "assistant",
+          content: res.answer,
+          sources: res.sources || [],
+          escalated: res.escalated,
+        };
       } else {
-        res = await apiFetch("/api/chat", {
-          method: "POST",
-          body: JSON.stringify({
+        // ── Streaming path — tokens arrive incrementally via SSE ──
+        // Insert a placeholder message that we'll update as deltas arrive.
+        const placeholder = {
+          id: aiMsgId,
+          role: "assistant",
+          content: "",
+          sources: [],
+          escalated: false,
+          streaming: true,
+        };
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id !== chatId ? c : { ...c, messages: [...c.messages, placeholder] }
+          )
+        );
+
+        let streamedSources = [];
+        let streamedEscalated = false;
+        let streamedRequestId = null;
+        let streamedPartial = false;
+        let finalAnswer = "";
+        let streamError = null;
+
+        await apiStream(
+          "/api/chat/stream",
+          {
             question: userInput,
             history,
             conversation_id: chatId !== DRAFT_ID ? chatId : null,
-            model_variant: modelVariant,
-            reasoning_effort: reasoningEffort,
-          }),
-        });
+          },
+          {
+            onSources: ({ sources, escalated, request_id }) => {
+              streamedSources = sources || [];
+              streamedEscalated = escalated;
+              streamedRequestId = request_id;
+              // Update the placeholder with sources/escalated info
+              setChats((prev) =>
+                prev.map((c) =>
+                  c.id !== chatId
+                    ? c
+                    : {
+                        ...c,
+                        messages: c.messages.map((m) =>
+                          m.id !== aiMsgId
+                            ? m
+                            : { ...m, sources: streamedSources, escalated: streamedEscalated }
+                        ),
+                      }
+                )
+              );
+            },
+            onDelta: (text) => {
+              finalAnswer += text;
+              // Strip [PARTIAL] marker from display so it never flashes on screen
+              const display = finalAnswer.replace(/\s*\[PARTIAL\]\s*$/, "");
+              // Update the message content incrementally
+              setChats((prev) =>
+                prev.map((c) =>
+                  c.id !== chatId
+                    ? c
+                    : {
+                        ...c,
+                        messages: c.messages.map((m) =>
+                          m.id !== aiMsgId ? m : { ...m, content: display }
+                        ),
+                      }
+                )
+              );
+            },
+            onDone: ({ answer, partial }) => {
+              finalAnswer = answer || finalAnswer;
+              streamedPartial = partial || false;
+            },
+            onError: (detail) => {
+              streamError = detail;
+            },
+          }
+        );
+
+        if (streamError) {
+          throw new Error(streamError);
+        }
+        aiMsg = {
+          id: aiMsgId,
+          role: "assistant",
+          content: finalAnswer,
+          sources: streamedSources,
+          escalated: streamedEscalated,
+          partial: streamedPartial,
+          partialQuestion: streamedPartial ? userInput : null,
+          streaming: false,
+        };
+        // Final update — remove streaming flag, set definitive content
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id !== chatId
+              ? c
+              : {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id !== aiMsgId ? m : aiMsg
+                  ),
+                }
+          )
+        );
       }
-      aiMsg = {
-        id: Date.now() + 1,
-        role: "assistant",
-        content: res.answer,
-        sources: res.sources || [],
-        escalated: res.escalated,
-      };
+      // Persist the completed AI message to Supabase
       if (chatId !== DRAFT_ID) {
         const { error: msgError } = await supabase
           .from("messages")
           .insert({
             conversation_id: chatId,
             role: "assistant",
-            content: res.answer,
-            sources: res.sources || [],
-            escalated: res.escalated,
+            content: aiMsg.content,
+            sources: aiMsg.sources || [],
+            escalated: Boolean(aiMsg.escalated),
           });
         if (msgError) {
           console.error("Failed to save message:", msgError.message);
@@ -513,19 +579,37 @@ export default function StudentDashboard() {
       // transient errors are shown but not saved into history;
       // backend sends useful messages (e.g. unsupported file type)
       aiMsg = {
-        id: Date.now() + 1,
+        id: aiMsgId,
         role: "assistant",
         content: err.message && !err.message.startsWith("Request failed")
           ? err.message
           : "Sorry, I couldn't reach the AI service. Please try again in a moment.",
         error: true,
       };
+      // Replace the streaming placeholder (if any) with the error message
+      setChats((prev) => {
+        const chat = prev.find((c) => c.id === chatId);
+        const hasPlaceholder = chat?.messages.some((m) => m.id === aiMsgId);
+        return prev.map((c) =>
+          c.id !== chatId
+            ? c
+            : {
+                ...c,
+                messages: hasPlaceholder
+                  ? c.messages.map((m) => (m.id !== aiMsgId ? m : aiMsg))
+                  : [...c.messages, aiMsg],
+              }
+        );
+      });
     }
-    setChats((prev) =>
-      prev.map((c) =>
-        c.id !== chatId ? c : { ...c, messages: [...c.messages, aiMsg] }
-      )
-    );
+    // For the file-upload path, append the message (streaming path already updated in-place)
+    if (fileToSend && aiMsg && !aiMsg.error) {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id !== chatId ? c : { ...c, messages: [...c.messages, aiMsg] }
+        )
+      );
+    }
     setLoading(false);
   };
 
@@ -1109,7 +1193,7 @@ export default function StudentDashboard() {
             </div>
           ) : (
             <>
-              {messages.map((msg) => (
+              {messages.filter((m) => !(m.streaming && !m.content)).map((msg) => (
                 <div
                   key={msg.id}
                   style={{
@@ -1147,12 +1231,91 @@ export default function StudentDashboard() {
                       msg.content
                     )}
                     {msg.escalated && (
-                      <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "10px", fontSize: "12px", color: "#f59e0b" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "10px", fontSize: "12px", color: "#16a34a" }}>
                         <AlertCircle size={13} />
                         Forwarded to admin staff for a verified answer
                       </div>
                     )}
-                    {msg.sources?.length > 0 && (
+                    {msg.partial && !msg.escalated && (
+                      <div style={{ marginTop: "12px", padding: "10px 12px", background: "rgba(22, 163, 74, 0.08)", border: "1px solid rgba(22, 163, 74, 0.25)", borderRadius: "8px" }}>
+                        <div style={{ fontSize: "13px", color: "var(--foreground)", marginBottom: "10px" }}>
+                          <AlertCircle size={13} />
+                          {" "}I couldn't find all the details. Would you like me to ask an admin for more specific information?
+                        </div>
+                        <div style={{ display: "flex", gap: "8px" }}>
+                          <button
+                            onClick={async () => {
+                              try {
+                                const res = await apiFetch("/api/chat/escalate", {
+                                  method: "POST",
+                                  body: JSON.stringify({
+                                    question: msg.partialQuestion || msg.content.slice(0, 200),
+                                    conversation_id: currentChatId !== DRAFT_ID ? currentChatId : null,
+                                  }),
+                                });
+                                setChats((prev) =>
+                                  prev.map((c) =>
+                                    c.id !== currentChatId
+                                      ? c
+                                      : {
+                                          ...c,
+                                          messages: c.messages.map((m) =>
+                                            m.id !== msg.id ? m : { ...m, partial: false, escalated: true }
+                                          ),
+                                        }
+                                  )
+                                );
+                              } catch (err) {
+                                console.error("Escalation failed:", err.message);
+                              }
+                            }}
+                            style={{
+                              padding: "6px 14px",
+                              fontSize: "12px",
+                              fontWeight: "700",
+                              background: "#16a34a",
+                              color: "#fff",
+                              border: "none",
+                              borderRadius: "6px",
+                              cursor: "pointer",
+                              fontFamily: "inherit",
+                            }}
+                          >
+                            Yes, ask an admin
+                          </button>
+                          <button
+                            onClick={() => {
+                              setChats((prev) =>
+                                prev.map((c) =>
+                                  c.id !== currentChatId
+                                    ? c
+                                    : {
+                                        ...c,
+                                        messages: c.messages.map((m) =>
+                                          m.id !== msg.id ? m : { ...m, partial: false }
+                                        ),
+                                      }
+                                )
+                              );
+                            }}
+                            style={{
+                              padding: "6px 14px",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              background: "transparent",
+                              color: "var(--muted-foreground)",
+                              border: "1px solid var(--border-soft)",
+                              borderRadius: "6px",
+                              cursor: "pointer",
+                              fontFamily: "inherit",
+                            }}
+                          >
+                            No, thanks
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {msg.sources?.length > 0 && !msg.streaming && (
                       <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: "1px solid rgba(22,163,74,0.15)" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", fontWeight: "700", color: "#16a34a", marginBottom: "4px" }}>
                           <BookOpen size={12} />
@@ -1170,7 +1333,7 @@ export default function StudentDashboard() {
                 </div>
               ))}
 
-              {loading && (
+              {loading && !messages.some((m) => m.streaming && m.content) && (
                 <div style={{ ...s.msgRow, ...s.msgAi }}>
                   <div style={{ ...s.bubble, ...s.bubbleAi, padding: "14px 18px" }}>
                     <span style={{ ...s.typingDot, animationDelay: "0s" }} />
@@ -1241,127 +1404,7 @@ export default function StudentDashboard() {
                 onChange={(e) => setAttachedFile(e.target.files?.[0] || null)}
               />
 
-              {/* model + thinking picker */}
-              <div ref={modelMenuRef} style={{ position: "relative", marginLeft: "auto" }}>
-                <button
-                  onClick={() => setModelMenuOpen((o) => !o)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    background: modelMenuOpen ? "var(--surface)" : "transparent",
-                    border: "none",
-                    color: "var(--muted-foreground)",
-                    fontSize: "12.5px",
-                    fontWeight: "600",
-                    padding: "7px 10px",
-                    borderRadius: "8px",
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                    transition: "all 0.2s",
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = "#16a34a")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = "var(--muted-foreground)")}
-                >
-                  {MODELS[modelVariant].icon} {MODELS[modelVariant].label}
-                  {reasoningEffort !== "low" &&
-                    ` · ${EFFORTS.find((ef) => ef.value === reasoningEffort)?.label} thinking`}
-                  <ChevronDown size={13} style={{ transform: modelMenuOpen ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
-                </button>
-
-                {modelMenuOpen && (
-                  <div
-                    style={{
-                      position: "absolute",
-                      bottom: "calc(100% + 10px)",
-                      right: 0,
-                      width: "264px",
-                      background: "var(--card)",
-                      border: "1px solid rgba(22,163,74,0.25)",
-                      borderRadius: "14px",
-                      boxShadow: "0 14px 44px rgba(0,0,0,0.35)",
-                      padding: "8px",
-                      zIndex: 100,
-                    }}
-                    className="anim-fade-up"
-                  >
-                    <div style={{ fontSize: "10.5px", fontWeight: "700", color: "var(--muted-foreground)", textTransform: "uppercase", letterSpacing: "0.6px", padding: "6px 10px 4px" }}>
-                      Model
-                    </div>
-                    {Object.entries(MODELS).map(([key, m]) => (
-                      <button
-                        key={key}
-                        onClick={() => {
-                          setModelVariant(key);
-                          localStorage.setItem("ai_model", key);
-                          if (key === "r1") {
-                            setReasoningEffort("high");
-                            localStorage.setItem("ai_effort", "high");
-                          }
-                        }}
-                        style={{
-                          width: "100%",
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "10px",
-                          padding: "9px 10px",
-                          borderRadius: "9px",
-                          background: "transparent",
-                          border: "none",
-                          cursor: "pointer",
-                          textAlign: "left",
-                          fontFamily: "inherit",
-                          color: "var(--foreground)",
-                        }}
-                        onMouseEnter={(e) => (e.currentTarget.style.background = "var(--surface)")}
-                        onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
-                      >
-                        <span style={{ fontSize: "15px" }}>{m.icon}</span>
-                        <span style={{ flex: 1 }}>
-                          <div style={{ fontSize: "13px", fontWeight: "600" }}>{m.label}</div>
-                          <div style={{ fontSize: "11px", color: "var(--muted-foreground)" }}>{m.desc}</div>
-                        </span>
-                        {modelVariant === key && <Check size={15} color="#16a34a" />}
-                      </button>
-                    ))}
-
-                    <div style={{ height: "1px", background: "var(--border-soft)", margin: "6px 4px" }} />
-
-                    <div style={{ fontSize: "10.5px", fontWeight: "700", color: "var(--muted-foreground)", textTransform: "uppercase", letterSpacing: "0.6px", padding: "6px 10px 6px" }}>
-                      Thinking effort
-                    </div>
-                    <div style={{ display: "flex", gap: "5px", padding: "0 6px 6px" }}>
-                      {EFFORTS.map((ef) => {
-                        const active = reasoningEffort === ef.value;
-                        return (
-                          <button
-                            key={ef.value}
-                            onClick={() => {
-                              setReasoningEffort(ef.value);
-                              localStorage.setItem("ai_effort", ef.value);
-                            }}
-                            style={{
-                              flex: 1,
-                              padding: "8px 0",
-                              borderRadius: "8px",
-                              fontSize: "12px",
-                              fontWeight: "700",
-                              cursor: "pointer",
-                              fontFamily: "inherit",
-                              border: "none",
-                              background: active ? "var(--primary)" : "var(--surface)",
-                              color: active ? "#fff" : "var(--muted-foreground)",
-                              transition: "all 0.2s",
-                            }}
-                          >
-                            {ef.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <div style={{ flex: 1 }} />
 
               <button
                 style={{

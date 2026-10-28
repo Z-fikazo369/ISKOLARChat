@@ -14,6 +14,7 @@ FastAPI service implementing the agentic RAG architecture:
 | Reciprocal Rank Fusion (Phase 3.2) | `_rrf_merge` in `app/services/retrieval.py` |
 | LangGraph agent: decompose → grade G(ci) → route (Phase 4) | `app/agent/graph.py` |
 | Grounded generation (Gemini, provider-configurable) | `generate` node in `app/agent/graph.py` |
+| Shared semantic answer cache + admin maintenance | `app/services/semantic_cache.py`, `app/routers/cache_admin.py` |
 | HITL escalation + dashboard | `escalate` node → `chat_requests` table → AdminDashboard |
 | Knowledge loop (auto-ingest verified answers) | `app/routers/hitl.py` → `ingest_hitl_answer` |
 | RAGAS metrics | `eval/ragas_eval.py` |
@@ -33,8 +34,9 @@ Required accounts/keys:
    every file in `supabase/` in numeric order in the SQL Editor first.
 2. **Qdrant Cloud** — free cluster at cloud.qdrant.io.
 3. **Cohere** — trial key at dashboard.cohere.com.
-4. **Google AI Studio** — Gemini API key; model modes are configured through
-   `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, and `LLM_REASONING_MODEL`.
+4. **LLM provider** — an OpenRouter API key. The same `LLM_MODEL` is used for
+   chat, relevance grading, and image questions; there is no per-request model
+   selector or separate grader model.
 5. **Moondream** (optional) — image captioning; skipped if key is empty.
 
 ## Run
@@ -45,6 +47,62 @@ uvicorn app.main:app --reload --port 8000
 
 Frontend expects the API at `http://localhost:8000` (override with
 `VITE_API_URL` in `.env.local`).
+
+For the currently listed free MiniMax model through OpenRouter, configure
+`backend/.env` as follows:
+
+```env
+LLM_BASE_URL=https://openrouter.ai/api/v1
+LLM_API_KEY=your_new_openrouter_api_key
+LLM_MODEL=minimax/minimax-m3.1-flash:free
+```
+
+Free model availability and request limits are controlled by OpenRouter and
+the upstream model provider; a free model may be rate-limited or temporarily
+unavailable. This MiniMax model is listed with zero per-token pricing, but
+check OpenRouter's current model catalog before relying on that. Prompts and
+retrieved document context are sent to OpenRouter and its upstream provider.
+Do not put the API key in frontend environment variables or commit it.
+
+Remove old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, `VISION_MODEL`,
+and `LLM_FALLBACK_MODELS` entries; this setup uses only `LLM_MODEL`.
+
+If OpenRouter returns HTTP 429, check its free-model limits and availability.
+The backend does not retry automatically because quota retry delays may be
+long. HTTP 403 can indicate a disabled key, spend limit, or blocked access;
+check the OpenRouter key and account settings.
+
+### Semantic answer cache
+
+- The shared semantic cache reuses high-confidence answers across backend
+  instances and invalidates generated answers when the knowledge base or
+  answer prompt changes. Admin-verified answers remain cached until the
+  answered request is deleted or re-resolved. Semantic matches are checked
+  only on the first message of a conversation or for standalone questions in
+  a conversation; contextual follow-ups bypass the cache to avoid ignoring
+  prior context.
+- Repeated exact query embeddings are reused in-process, and cache metric
+  writes run in the background so metrics do not delay chat responses.
+- Exact cached questions are checked directly in Qdrant before calling the
+  embedding provider, reducing lookup latency for repeated identical questions.
+- Admin-verified answers are added to the shared cache after ingestion and
+  take precedence over generated answers. Unrelated knowledge-base updates
+  preserve these entries; deleting the answered request removes its cache
+  entry, and re-resolving it replaces the cached answer.
+- Apply `supabase/0018_shared_semantic_cache_locks.sql` to enable cross-instance
+  coordination when identical uncached questions arrive simultaneously.
+  Without this migration, normal answer caching still works, but separate
+  backend instances may process the same cache miss at the same time.
+- When a matching question is already being answered, other requests wait for
+  the shared result instead of issuing a duplicate LLM pipeline.
+- Logs distinguish cache hits (`agent_stream_cached`) from history-based skips
+  (`semantic_cache_skipped`) and include cache lookup timing.
+- Cache maintenance endpoints remain available to authorized admins.
+- The legacy FAQ table from `supabase/0017_chat_faqs.sql` is unused and left
+  untouched.
+- Apply `supabase/0016_semantic_cache_maintenance.sql` only if using the
+  backend cache metrics endpoints. Cache-hit counts indicate when the agent
+  pipeline was skipped; they are not an exact count of Gemini tokens saved.
 
 ## Endpoints
 

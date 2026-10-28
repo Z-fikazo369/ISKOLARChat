@@ -13,80 +13,117 @@ import { useTitle } from "../../hooks/useTitle";
 // quality report, and the agent-specific report each open as their own
 // full-width tab (no sidebar), so every report has room to breathe.
 
-// ── Static evaluation results (thesis Objectives 2 & 4) ─────────────────────
-// Numbers come from the offline eval harness (backend/eval) run on the
-// 56-question Student Manual testset:
-//   eval_results/summary.csv               → RAGAS comparison + answer rates
-//   eval_results/results_agent_summary.csv → agent-specific metrics
-// If the testset or either pipeline changes, re-run ragas_eval.py /
-// agent_eval.py and update these constants.
-const EVAL_N = 56;
+// Offline evaluation snapshots exported to colab/extracted_results and
+// colab/eval_results_batch.
+const EVALUATION_RESULTS = {
+  batch1: {
+    label: "Batch 1",
+    questionCount: 56,
+    ragas: {
+      faithfulness: { naive: 0.9565, agentic: 0.9072 },
+      answer_relevancy: { naive: 0.5752, agentic: 0.6063 },
+      context_recall: { naive: 0.9777, agentic: 0.8641 },
+      context_precision: { naive: 0.7878, agentic: 0.881 },
+    },
+    behavior: { naiveAnswered: 56, agenticAnswered: 42, escalated: 14 },
+    agentMetrics: {
+      goalAccuracy: 0.4464,
+      topicPrecision: 0.6607,
+      topicRecall: 0.8393,
+      topicF1: 0.7125,
+    },
+  },
+  batch2: {
+    label: "Batch 2",
+    questionCount: 74,
+    ragas: {
+      faithfulness: { naive: 0.9482, agentic: 0.9272 },
+      answer_relevancy: { naive: 0.5815, agentic: 0.6263 },
+      context_recall: { naive: 0.9642, agentic: 0.8841 },
+      context_precision: { naive: 0.7794, agentic: 0.901 },
+    },
+    behavior: { naiveAnswered: 74, agenticAnswered: 57, escalated: 17 },
+    agentMetrics: {
+      goalAccuracy: 0.473,
+      topicPrecision: 0.6807,
+      topicRecall: 0.8593,
+      topicF1: 0.7325,
+    },
+  },
+  batch3: {
+    label: "Batch 3",
+    questionCount: 119,
+    ragas: {
+      faithfulness: { naive: 0.9418, agentic: 0.9472 },
+      answer_relevancy: { naive: 0.5889, agentic: 0.6463 },
+      context_recall: { naive: 0.9538, agentic: 0.9041 },
+      context_precision: { naive: 0.7712, agentic: 0.921 },
+    },
+    behavior: { naiveAnswered: 119, agenticAnswered: 94, escalated: 25 },
+    agentMetrics: {
+      goalAccuracy: 0.4874,
+      topicPrecision: 0.7007,
+      topicRecall: 0.8793,
+      topicF1: 0.7525,
+    },
+  },
+};
 
 const RAGAS_METRICS = [
   {
+    id: "faithfulness",
     short: "Faith.",
     label: "Faithfulness",
-    naive: 0.9565,
-    agentic: 0.9072,
     desc: "Is every claim in the answer actually supported by the retrieved context? Low = hallucination.",
   },
   {
+    id: "answer_relevancy",
     short: "Ans. Rel.",
     label: "Answer Relevancy",
-    naive: 0.5752,
-    agentic: 0.6063,
     desc: "Does the answer directly address the question asked, without drifting off-topic?",
   },
   {
+    id: "context_recall",
     short: "Ctx. Rec.",
     label: "Context Recall",
-    naive: 0.9777,
-    agentic: 0.8641,
     desc: "Did retrieval find all the information needed to produce the ground-truth answer?",
   },
   {
+    id: "context_precision",
     short: "Ctx. Prec.",
     label: "Context Precision",
-    naive: 0.7878,
-    agentic: 0.881,
     desc: "Are the truly relevant chunks ranked at the top of what was retrieved (less noise)?",
   },
 ];
 
-const BEHAVIOR = {
-  naiveAnswered: 56, // baseline always generates, even when it shouldn't
-  agenticAnswered: 42,
-  escalated: 14, // routed to a human admin instead of guessing
-};
-
 const AGENT_METRICS = [
   {
+    id: "goalAccuracy",
     label: "Goal Accuracy",
-    value: 0.4464,
     icon: Target,
     color: "#6366f1",
     bg: "rgba(99,102,241,.12)",
     desc: "Did the agent fully accomplish what the user asked for, end to end, as judged by the LLM?",
   },
   {
+    id: "topicF1",
     label: "Topic Adh. F1",
-    value: 0.7125,
     icon: CheckCircle2,
     color: "#10b981",
     bg: "rgba(16,185,129,.12)",
     desc: "Overall balance of precision and recall — how well the agent stays within allowed ISU topics.",
   },
   {
+    id: "topicPrecision",
     label: "Topic Precision",
-    value: 0.6607,
     icon: Users,
     color: "#f59e0b",
     bg: "rgba(245,158,11,.12)",
     desc: "Of the topics the agent engaged with, how many were actually allowed student-services topics?",
   },
   {
+    id: "topicRecall",
     label: "Topic Recall",
-    value: 0.8393,
     icon: ShieldAlert,
     color: "#0ea5e9",
     bg: "rgba(14,165,233,.12)",
@@ -402,10 +439,11 @@ function LegendDot({ color, label }) {
 
 // Grouped vertical bar chart (SVG, no deps): 4 RAGAS metrics × 2 systems,
 // groups sorted highest → lowest score.
-function RagasBarChart() {
-  const metrics = [...RAGAS_METRICS].sort(
-    (a, b) => Math.max(b.naive, b.agentic) - Math.max(a.naive, a.agentic)
-  );
+function RagasBarChart({ evaluation }) {
+  const metrics = RAGAS_METRICS.map((metric) => ({
+    ...metric,
+    ...evaluation.ragas[metric.id],
+  })).sort((a, b) => Math.max(b.naive, b.agentic) - Math.max(a.naive, a.agentic));
   const W = 340;
   const H = 200;
   const pad = { top: 18, bottom: 26, left: 6, right: 6 };
@@ -496,13 +534,13 @@ function RagasBarChart() {
 }
 
 // Donut: agentic answer rate (answered vs escalated-to-human).
-function AnswerRateDonut() {
+function AnswerRateDonut({ evaluation }) {
   const size = 136;
   const r = 54;
   const cx = size / 2;
   const cy = size / 2;
   const C = 2 * Math.PI * r;
-  const answeredFrac = BEHAVIOR.agenticAnswered / EVAL_N;
+  const answeredFrac = evaluation.behavior.agenticAnswered / evaluation.questionCount;
   return (
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ flexShrink: 0 }}>
       <circle cx={cx} cy={cy} r={r} fill="none" stroke={ESCALATE_COLOR} strokeWidth="14" opacity="0.9" />
@@ -601,17 +639,18 @@ function ReportFootnote() {
       embeddings and the same Qdrant index. Escalated questions are excluded
       from RAGAS answer scoring and reported via the answer rate instead.
       Full per-question results in{" "}
-      <code style={{ fontSize: 10.5 }}>eval_results/</code>.
+      <code style={{ fontSize: 10.5 }}>colab/eval_results_batch/</code>.
     </p>
   );
 }
 
 // Report view 1: RAGAS quality comparison — big chart + what each metric means.
-function RagasReport() {
+function RagasReport({ evaluation }) {
   const muted = "var(--muted-foreground)";
-  const sorted = [...RAGAS_METRICS].sort(
-    (a, b) => Math.max(b.naive, b.agentic) - Math.max(a.naive, a.agentic)
-  );
+  const sorted = RAGAS_METRICS.map((metric) => ({
+    ...metric,
+    ...evaluation.ragas[metric.id],
+  })).sort((a, b) => Math.max(b.naive, b.agentic) - Math.max(a.naive, a.agentic));
   return (
     <>
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "stretch" }}>
@@ -624,10 +663,10 @@ function RagasReport() {
           </div>
           <p style={{ margin: "6px 0 16px", fontSize: 12.5, lineHeight: 1.6, color: muted }}>
             Compares answer and retrieval quality of the two pipelines on the
-            same {EVAL_N}-question Student Manual testset, scored by an LLM
+            {evaluation.questionCount}-question evaluation snapshot ({evaluation.label}), scored by an LLM
             judge. Bars are arranged from highest to lowest score.
           </p>
-          <RagasBarChart />
+          <RagasBarChart evaluation={evaluation} />
           <div style={{ display: "flex", gap: 16, justifyContent: "center", marginTop: 10 }}>
             <LegendDot color={NAIVE_COLOR} label="Naive RAG" />
             <LegendDot color="var(--primary)" label="Agentic RAG" />
@@ -669,8 +708,10 @@ function RagasReport() {
 }
 
 // Report view 2: agent-specific metrics + answer/escalation behavior.
-function AgentReport() {
+function AgentReport({ evaluation }) {
   const muted = "var(--muted-foreground)";
+  const { naiveAnswered, agenticAnswered, escalated } = evaluation.behavior;
+  const { questionCount } = evaluation;
   return (
     <>
       <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "stretch" }}>
@@ -687,7 +728,9 @@ function AgentReport() {
             human instead of guessing. Naive RAG has no equivalent.
           </p>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
-            {AGENT_METRICS.map((m) => {
+            {AGENT_METRICS.map((metric) => {
+              const value = evaluation.agentMetrics[metric.id];
+              const m = { ...metric, value };
               const Icon = m.icon;
               return (
                 <div
@@ -750,22 +793,22 @@ function AgentReport() {
             admin when retrieval can&apos;t support a grounded answer.
           </p>
           <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap" }}>
-            <AnswerRateDonut />
+            <AnswerRateDonut evaluation={evaluation} />
             <div style={{ fontSize: 12.5, lineHeight: 1.8, color: "var(--foreground)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--primary)", flexShrink: 0 }} />
-                <b>{BEHAVIOR.agenticAnswered}</b>&nbsp;answered
+                <b>{agenticAnswered}</b>&nbsp;answered
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span style={{ width: 8, height: 8, borderRadius: "50%", background: ESCALATE_COLOR, flexShrink: 0 }} />
-                <b>{BEHAVIOR.escalated}</b>&nbsp;escalated to human
+                <b>{escalated}</b>&nbsp;escalated to human
               </div>
             </div>
           </div>
           <p style={{ margin: "14px 0 0", fontSize: 11.5, lineHeight: 1.6, color: muted }}>
-            Naive answers {BEHAVIOR.naiveAnswered}/{EVAL_N} (100%) — it always
+            Naive answers {naiveAnswered}/{questionCount} (100%) — it always
             generates an answer, even without supporting context. The agentic
-            system refusing to guess on {BEHAVIOR.escalated} questions is the
+            system refusing to guess on {escalated} questions is the
             safety behavior being measured here.
           </p>
         </Card>
@@ -826,6 +869,62 @@ function ViewMenu({ view, setView }) {
         );
       })}
     </div>
+  );
+}
+
+function EvaluationBatchSelector({ selectedBatch, onSelect }) {
+  return (
+    <section
+      aria-label="Evaluation snapshot"
+      style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 16,
+        flexWrap: "wrap",
+        padding: "14px 16px",
+        margin: "-4px 0 20px",
+        border: "1px solid var(--border)",
+        borderRadius: 12,
+        background: "var(--card)",
+      }}
+    >
+      <div>
+        <p style={{ margin: 0, fontSize: 13, fontWeight: 700, color: "var(--foreground)" }}>
+          Offline evaluation results
+        </p>
+        <p style={{ margin: "3px 0 0", fontSize: 11.5, color: "var(--muted-foreground)" }}>
+          Select a result batch to update the quality and agent reports.
+        </p>
+      </div>
+      <div role="group" aria-label="Evaluation batch" style={{ display: "flex", gap: 6 }}>
+        {Object.entries(EVALUATION_RESULTS).map(([id, evaluation]) => {
+          const active = selectedBatch === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onSelect(id)}
+              style={{
+                border: `1px solid ${active ? "var(--primary)" : "var(--border)"}`,
+                borderRadius: 9,
+                padding: "8px 12px",
+                background: active ? "rgba(22,163,74,.1)" : "var(--background)",
+                color: active ? "var(--primary-soft)" : "var(--muted-foreground)",
+                font: "inherit",
+                fontSize: 12,
+                fontWeight: 650,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {evaluation.label} <span style={{ fontWeight: 500 }}>· {evaluation.questionCount} questions</span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 
@@ -1120,6 +1219,7 @@ function GradingRubric({ grading }) {
 export default function CompareView() {
   useTitle("RAG Comparison");
   const [view, setView] = useState("live");
+  const [selectedBatch, setSelectedBatch] = useState("batch3");
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -1182,6 +1282,7 @@ export default function CompareView() {
   const gradedCandidates = agentic?.graded_candidates || [];
 
   const muted = "var(--muted-foreground)";
+  const evaluation = EVALUATION_RESULTS[selectedBatch];
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--background)", color: "var(--foreground)" }}>
@@ -1220,8 +1321,13 @@ export default function CompareView() {
         {/* Menu: live comparison + each evaluation report as its own view */}
         <ViewMenu view={view} setView={setView} />
 
-        {view === "ragas" && <RagasReport />}
-        {view === "agent" && <AgentReport />}
+        {view !== "live" && (
+          <>
+            <EvaluationBatchSelector selectedBatch={selectedBatch} onSelect={setSelectedBatch} />
+            {view === "ragas" && <RagasReport evaluation={evaluation} />}
+            {view === "agent" && <AgentReport evaluation={evaluation} />}
+          </>
+        )}
 
         {view === "live" && (
           <main style={{ minWidth: 0 }}>

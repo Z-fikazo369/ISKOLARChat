@@ -30,6 +30,7 @@ def embed_documents(texts: list[str]) -> list[list[float]]:
     return out
 
 
+@lru_cache(maxsize=512)
 def embed_query(text: str) -> list[float]:
     resp = _client().embed(
         texts=[text],

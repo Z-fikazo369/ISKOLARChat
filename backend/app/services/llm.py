@@ -11,7 +11,7 @@ import threading
 from contextlib import contextmanager
 from functools import lru_cache
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import OpenAI
 
 from ..config import get_settings
 
@@ -50,7 +50,15 @@ def _client() -> OpenAI:
     # Explicit timeout — the SDK default is 600s, which would let one hanging
     # upstream request pin a threadpool worker for 10 minutes.
     timeout = max(1.0, s.llm_request_timeout_seconds)
-    return OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key, timeout=timeout)
+    # A provider may return a long retry delay for exhausted daily quotas.
+    # Retrying inside the SDK cannot help in that case and only delays the
+    # error reaching the caller.
+    return OpenAI(
+        base_url=s.llm_base_url,
+        api_key=s.llm_api_key,
+        timeout=timeout,
+        max_retries=0,
+    )
 
 
 def _extra_body(effort: str | None = None) -> dict:
@@ -63,53 +71,23 @@ def _extra_body(effort: str | None = None) -> dict:
         extra["provider"] = {"sort": "throughput"}
         if effort:
             extra["reasoning"] = {"effort": effort}
-    elif "generativelanguage.googleapis.com" in base_url and effort:
-        # Gemini's OpenAI-compatible endpoint accepts reasoning_effort as a
-        # top-level request field. extra_body is merged into that request by
-        # the OpenAI SDK, preserving the existing provider-neutral client.
+    elif effort and "generativelanguage.googleapis.com" in base_url:
+        # Only send reasoning_effort to the Gemini endpoint known to support
+        # it. Custom OpenAI-compatible providers may reject unknown fields.
         extra["reasoning_effort"] = effort
     return extra
-
-
-def _model_chain(model: str | None) -> list[str]:
-    """Requested model first, then deployment-configured fallbacks (deduped).
-    A gateway can disable or break a model overnight; these keep chat alive."""
-    s = get_settings()
-    chain = [model or s.llm_model]
-    chain += [m for m in s.llm_fallback_models if m not in chain]
-    return chain
 
 
 def _create_completion(
     model: str | None, messages: list[dict], temperature: float, extra: dict
 ):
-    """One completion call, walking the fallback chain on provider errors.
-    Provider-side failures (400 model gone/quota, 5xx outage, connection
-    reset) move to the next model; the last exception is re-raised so callers
-    keep their existing error handling. Local LLMCapacityError is not retried —
-    it means this instance is saturated, and retrying would make it worse."""
-    last_exc: Exception | None = None
-    requested = model or get_settings().llm_model
-    for m in _model_chain(model):
-        try:
-            resp = _client().chat.completions.create(
-                model=m,
-                messages=messages,
-                temperature=temperature,
-                extra_body=extra,
-            )
-            if m != requested:
-                logger.warning("llm_fallback_used model=%s", m)
-            return resp
-        except (APIStatusError, APIConnectionError) as exc:
-            status = getattr(exc, "status_code", None) or type(exc).__name__
-            logger.warning(
-                "llm_model_failed model=%s status=%s — trying next fallback",
-                m,
-                status,
-            )
-            last_exc = exc
-    raise last_exc
+    """Call the one configured model; provider failures are handled by callers."""
+    return _client().chat.completions.create(
+        model=model or get_settings().llm_model,
+        messages=messages,
+        temperature=temperature,
+        extra_body=extra,
+    )
 
 
 def chat(
@@ -155,6 +133,72 @@ def ask_about_image(question: str, image_data_url: str, system: str | None = Non
     return content, (getattr(msg, "reasoning", None) or "").strip()
 
 
+def chat_stream(
+    messages: list[dict],
+    model: str | None = None,
+    temperature: float = 0.2,
+    effort: str | None = None,
+):
+    """Streaming variant of chat(). Yields content-delta strings as they arrive
+    from the provider. Thinking-model <think> tags are silently consumed so
+    callers only see the visible answer tokens.
+
+    Must be called from a synchronous thread (FastAPI threadpool is fine).
+    The capacity slot is held for the entire stream duration."""
+    extra = _extra_body(effort)
+    gate = _capacity_gate()
+    timeout = max(0.0, get_settings().llm_queue_timeout_seconds)
+    if not gate.acquire(timeout=timeout):
+        raise LLMCapacityError(
+            "AI provider capacity is busy; please retry shortly."
+        )
+    try:
+        stream = _client().chat.completions.create(
+            model=model or get_settings().llm_model,
+            messages=messages,
+            temperature=temperature,
+            extra_body=extra,
+            stream=True,
+        )
+
+        # Filter out <think>...</think> blocks that arrive across chunks.
+        in_think = False
+        for chunk in stream:
+            delta = chunk.choices[0].delta if chunk.choices else None
+            if not delta:
+                continue
+            text = delta.content or ""
+            if not text:
+                continue
+            # Handle <think> tags that may span multiple chunks
+            # BUG: only handles the *content* of a think block spanning chunks.
+            # If the TAG itself is split across two chunks ("<thi" + "nk>" or
+            # "</thi" + "nk>"), find() misses it, so the half-tag is yielded to
+            # the student and the reasoning leaks into the visible answer. Needs
+            # a small carry-over buffer for a partial tag at the end of a chunk.
+            buf = ""
+            i = 0
+            while i < len(text):
+                if in_think:
+                    close = text.find("</think>", i)
+                    if close == -1:
+                        break  # rest of chunk is inside think
+                    i = close + len("</think>")
+                    in_think = False
+                else:
+                    open_tag = text.find("<think>", i)
+                    if open_tag == -1:
+                        buf += text[i:]
+                        break
+                    buf += text[i:open_tag]
+                    in_think = True
+                    i = open_tag + len("<think>")
+            if buf:
+                yield buf
+    finally:
+        gate.release()
+
+
 def _first_json_span(text: str) -> str | None:
     """Outermost JSON value embedded in prose: from the first [ or { to the
     last matching closer of that bracket type."""
@@ -169,13 +213,18 @@ def _first_json_span(text: str) -> str | None:
     return None
 
 
-def chat_json(messages: list[dict], model: str | None = None, retries: int = 1) -> dict | list | None:
+def chat_json(
+    messages: list[dict],
+    model: str | None = None,
+    retries: int = 1,
+    effort: str | None = None,
+) -> dict | list | None:
     """Chat call whose reply is expected to be JSON; tolerates code fences
     and R1 thinking tags. Retries once on a malformed reply (a single grader
     hiccup must not cascade into a wrong routing decision). Returns None if
     parsing still fails."""
     for _ in range(retries + 1):
-        content, _ = chat(messages, model=model, temperature=0.0)
+        content, _ = chat(messages, model=model, temperature=0.0, effort=effort)
         text = content.strip()
         # Strip ONE fence pair anchored to the WHOLE reply. Per-line stripping
         # (re.MULTILINE) corrupted valid JSON whose string values contained

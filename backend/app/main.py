@@ -7,8 +7,16 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import get_settings, invalid_security_settings, missing_required_settings
-from .routers import admin_applications, chat, compare, documents, hitl
+from .routers import (
+    admin_applications,
+    cache_admin,
+    chat,
+    compare,
+    documents,
+    hitl,
+)
 from .services import bm25, retrieval, vectorstore
+from .services.semantic_cache import ensure_cache_collection
 from .services.supabase_client import get_supabase
 from .workers.document_ingestion import run_document_worker
 
@@ -21,6 +29,7 @@ def _warm_dependencies() -> None:
     # Lightweight read verifies Supabase/PostgREST without changing data.
     get_supabase().table("profiles").select("id").limit(1).execute()
     vectorstore.ensure_collection()
+    ensure_cache_collection()
     bm25.sync_if_needed(force=True)
 
 
@@ -44,6 +53,13 @@ async def lifespan(app: FastAPI):
         app.state.dependencies_ready = True
         logger.info("BM25 index ready")
     except Exception:
+        # BUG: warm-up runs exactly once. If Supabase/Qdrant is briefly down at
+        # boot, dependencies_ready stays False for the whole life of the process
+        # (nothing retries), so /api/health/ready returns 503 forever and a
+        # readiness-gated deploy never receives traffic until someone restarts it.
+        # (BM25 itself recovers lazily via sync_if_needed() on the first search,
+        # but the readiness flag and ensure_collection() are never retried.)
+        # Fix: retry _warm_dependencies in a background task until it succeeds.
         logger.exception("Startup index build failed — check Qdrant settings")
 
     worker_task = None
@@ -83,6 +99,7 @@ app.add_middleware(
 )
 
 app.include_router(chat.router)
+app.include_router(cache_admin.router)
 if _settings.compare_endpoint_enabled:
     app.include_router(compare.router)
 app.include_router(documents.router)

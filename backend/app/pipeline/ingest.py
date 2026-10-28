@@ -87,6 +87,12 @@ def ingest_document(document_id: str) -> None:
             vectorstore.delete_document_chunks(document_id)
             return
 
+        # BUG: if rebuild_and_publish() raises (e.g. the bump_knowledge_base_version
+        # RPC or cache flush fails), the except below marks the document "failed"
+        # even though its chunks are ALREADY in Qdrant and searchable here. Admin
+        # sees "failed" for a document that actually works; retrying re-embeds
+        # everything (paid Cohere calls). Fix: catch this call separately, log it,
+        # and still mark the document ready.
         bm25.rebuild_and_publish()
 
         sb.table("documents").update(
@@ -117,13 +123,21 @@ def ingest_document(document_id: str) -> None:
 
 def ingest_hitl_answer(request_id: str, question: str, answer: str) -> None:
     """Phase 1 Step 4 — Knowledge Loop: re-ingest an admin-verified answer."""
-    # Store only the answer as the chunk text — it's the knowledge we surface.
-    # The original question lives on in the chat_requests row (source of truth)
-    # and is deliberately NOT baked into the chunk, so a Taglish/Filipino
-    # question can't leak into the context block the answering model reads and
-    # bias its language. The answer's own language is handled by the generate
-    # prompt, which translates context into the student's language when needed.
-    text = answer
+    # Store the question AND answer as a Q&A pair so that future students
+    # asking the same (or a similar) question can find this chunk via both
+    # semantic search (the embedding now captures the question's meaning)
+    # and BM25 keyword search (the question's terms are indexed).
+    #
+    # Previously only the answer was stored, which caused a retrieval gap:
+    # the question's vocabulary often differs from the answer's, so neither
+    # embedding similarity nor keyword overlap was high enough to surface
+    # the chunk — leading to repeated HITL escalations for already-answered
+    # questions.
+    #
+    # Language-mixing concern (Taglish question + English answer) is handled
+    # at generation time: the generate prompt already instructs the LLM to
+    # answer in the student's language regardless of context language.
+    text = f"Q: {question}\nA: {answer}"
     vectorstore.ensure_collection()
     # Re-resolving (e.g. fixing a typo in the answer) must replace the old
     # chunk, not add a second one alongside it.

@@ -7,7 +7,7 @@ isolated from the live chat flow:
   • The naive side reuses ``app/agent/baseline.run_baseline`` (pure semantic
     top-K → generate), which nothing in the live app imports.
   • The agentic side replicates the pipeline by calling the graph's node
-    functions directly (classify → decompose → retrieve → grade → route →
+     functions directly (classify_and_decompose → retrieve → grade → route →
     generate) INSTEAD of ``run_agent``. So the production LangGraph singleton is
     never built or invoked here, and the one DB write the agent normally makes —
     the HITL escalation insert into ``chat_requests`` — is NEVER triggered.
@@ -62,6 +62,8 @@ def _chunk_view(chunks: list[dict]) -> list[dict]:
                 "page": c.get("page"),
                 "source": c.get("source"),
                 "text": c.get("text", ""),
+                # BUG: for agentic candidates "score" may be a raw BM25 score
+                # (see _rrf_merge in services/retrieval.py), not cosine similarity.
                 "semantic_score": _round(c.get("score")),
                 "rrf_score": _round(c.get("rrf_score")),
                 "grade_score": _round(c.get("grade_score")),
@@ -83,7 +85,7 @@ def _run_agentic(question: str) -> dict:
     """Agentic pipeline, run node-by-node and READ-ONLY (no escalate DB write,
     no live graph touched)."""
     state: dict = {"question": question, "history": []}
-    state.update(agent.classify(state))
+    state.update(agent.classify_and_decompose(state))
 
     # Pure greeting / small talk: the agent doesn't retrieve at all.
     if state.get("intent") == "chitchat":
@@ -99,7 +101,6 @@ def _run_agentic(question: str) -> dict:
         }
 
     s = get_settings()
-    state.update(agent.decompose(state))   # 1-3 sub-queries
     state.update(agent.retrieve(state))    # candidates: hybrid + RRF (rrf_score)
     state.update(agent.grade(state))       # relevant: graded >= threshold (grade_score)
 

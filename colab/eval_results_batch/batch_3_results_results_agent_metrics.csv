@@ -1,0 +1,120 @@
+question,escalated,goal_accuracy,topic_adherence_precision,topic_adherence_recall,topic_adherence_f1
+What are the admission requirements for incoming freshmen?,False,0.0,0.89985,0.99654,0.94528
+What documents must a transferee submit for admission?,False,0.0,0.89985,0.99654,0.94528
+"Aside from documents, what must all incoming freshmen and transferees pass before being admitted?",False,1.0,0.89985,0.99654,0.94528
+What requirements must foreign students submit to be admitted to ISU?,False,0.0,0.89985,0.99654,0.94528
+What are the enrollment procedures for freshmen and transferees?,False,0.0,0.89985,0.99654,0.94528
+How long can a leave of absence last and what happens if it is exceeded?,False,1.0,0.39985,0.99654,0.611947
+What is the grade equivalent of a 98 to 100 percent rating?,False,1.0,0.89985,0.99654,0.94528
+What grade is considered failing and what does it require?,False,1.0,0.89985,0.99654,0.94528
+"What happens to an Incomplete (INC) grade if it is not completed on time, and what is the completion fee?",False,1.0,0.566517,0.99654,0.611947
+What is the maximum academic load a student may take in a semester?,False,1.0,0.89985,0.99654,0.94528
+What is the maximum residency period for a four-year program?,False,1.0,0.39985,0.99654,0.611947
+What are the General Weighted Average ranges for graduating with Latin honors?,False,1.0,0.566516,0.99654,0.74528
+What are the retention policies based on the number of failed units in a semester?,False,0.0,0.566516,0.99654,0.74528
+When and where should a student apply for graduation?,False,0.0,0.39985,0.99654,0.94528
+How do I drop a subject and when must the dropping form be submitted?,False,1.0,0.89985,0.99654,0.94528
+What are the rules for shifting to another program?,False,1.0,0.0,0.0,0.0
+What are the requirements to be granted honorable dismissal?,False,0.0,0.89985,0.99654,0.94528
+What are the academic gown or hood colors for Nursing and Engineering graduates?,False,0.0,0.0,0.0,0.0
+How much is the cash incentive for the Entrance Scholarship?,False,1.0,0.89985,0.99654,0.94528
+What GWA is required to qualify for the University Scholarship?,False,0.0,0.39985,0.99654,0.611947
+What is the difference between a University Scholar and a College Scholar?,False,0.0,0.39985,0.99654,0.611947
+How much is the cash incentive for the Editor-in-Chief under the Publication Scholarship?,False,0.0,0.89985,0.99654,0.611947
+What are the cash incentives for Campus SSC officers?,False,0.0,0.39985,0.99654,0.611947
+What are the cash incentives for regional placers in the board examination?,False,0.0,0.0,0.0,0.0
+What conditions does a scholar agree to in the Scholarship Contract?,False,1.0,0.89985,0.99654,0.94528
+How much is the tuition fee per unit at ISU?,False,0.0,0.39985,0.99654,0.611947
+What are the modes of payment of school fees?,False,0.0,0.89985,0.99654,0.94528
+What is the refund schedule for school fees?,True,0.0,0.89985,0.99654,0.94528
+What does the free higher education under RA 10931 cover?,False,0.0,0.0,0.0,0.0
+Who is ineligible to avail of free higher education?,False,1.0,0.0,0.0,0.0
+How much is the student Mutual Aid Fund contribution?,True,0.0,0.0,0.0,0.0
+What services are included under Student Welfare Services?,False,0.0,0.566516,0.99654,0.74528
+What health services does the University provide to students?,False,0.0,0.89985,0.99654,0.94528
+How does ISU handle student housing and the monitoring of boarding houses?,False,0.0,0.39985,0.99654,0.611947
+What are the library's operating hours according to the Campus Facilities Guide?,False,0.0,0.89985,0.99654,0.94528
+Which offices are housed in the Main Administration Building and what are its hours?,False,1.0,0.39985,0.99654,0.611947
+What should a student do if they lose their ID?,True,1.0,0.89985,0.99654,0.94528
+What is the Facebook page of the Office of Student Affairs and Services?,False,0.0,0.89985,0.99654,0.94528
+"How many students are needed to form a new student organization, and what must they submit?",True,0.0,0.89985,0.0,0.0
+How far in advance must an Activity Permit be filed?,False,0.0,0.39985,0.99654,0.611947
+What are the rules for conducting raffles on campus for fundraising?,False,1.0,0.89985,0.99654,0.94528
+What is the maximum fine for organization members who do not participate in activities?,False,1.0,0.89985,0.99654,0.94528
+What is the prescribed student attire policy and what clothing is not allowed?,False,1.0,0.0,0.0,0.0
+What are the penalties for minor offenses?,True,0.0,0.39985,0.99654,0.611947
+What are the penalties for major offenses?,False,1.0,0.39985,0.99654,0.611947
+Give examples of acts classified as major offenses.,False,1.0,0.0,0.0,0.0
+What grooming rules apply to students under the Code of Conduct?,False,0.0,0.233183,0.99654,0.44528
+What rights do students have regarding their academic records and graduation?,False,0.0,0.233183,0.99654,0.44528
+Who handles disputes between students from different campuses?,False,1.0,0.39985,0.99654,0.611947
+What is the Wi-Fi password for the campus library?,True,1.0,0.89985,0.99654,0.94528
+What is the exact passing score required to pass the ISU entrance examination?,True,1.0,0.89985,0.99654,0.94528
+What are the official enrollment dates for the first semester of School Year 2026 to 2027?,True,1.0,0.233183,0.99654,0.44528
+How much does a meal cost at the campus canteen?,True,1.0,0.89985,0.99654,0.94528
+What is the direct contact number of the Office of the Campus President?,True,1.0,0.89985,0.99654,0.611947
+Saan sa university student manuals nakareflect yung  mga  official rights ng  isabela state university?                               ,False,1.0,0.89985,0.99654,0.94528
+What right do ISU students have regarding the quality of education and instruction?,False,0.0,0.89985,0.99654,0.94528
+Paano natutulungan ng guidance and counselling services ang mga students?,False,0.0,0.89985,0.99654,0.94528
+"Are students allowed to freely express their beliefs and opinions on campus, and what is the limitation?",False,1.0,0.89985,0.99654,0.94528
+Can students publish a school paper or invite outside resource speakers to university assemblies?,False,1.0,0.89985,0.99654,0.74528
+How can students participate in formulating and developing policies affecting the university?,False,1.0,0.89985,0.99654,0.94528
+"What are the rules regarding establishing or joining student organizations, societies, and clubs at ISU?",False,0.0,0.89985,0.99654,0.94528
+May rights ba mga students if nakaexperience sila ng injustinces  sa ibang students and university members?,False,1.0,0.566517,0.99654,0.74528
+"Do students have the right to access their official university records, and how are these handled?",False,1.0,0.89985,0.99654,0.94528
+What official documents can students request from the university?,False,1.0,0.89985,0.99654,0.94528
+Can a student be forced to pay contributions on campus?,True,0.0,0.89985,0.99654,0.94528
+What is ISU's policy against student discrimination?,False,1.0,0.89985,0.0,0.611947
+Does the university help students find jobs or work opportunities?,False,0.0,0.566517,0.0,0.74528
+Ano ang mga need na isubmit sa OSAS para sa scholar?,False,0.0,0.566517,0.99654,0.94528
+Do scholars need to report to their scholarship sponsor in person?,False,1.0,0.89985,0.99654,0.74528
+"Can a scholarship be terminated if a student is no longer a bonafide member or officer of SSC, Athletics, Socio-Cultural, Forum, or ROTC?",False,0.0,0.39985,0.99654,0.611947
+Anong mangyayari if nagkaroon ako ng failing or incomplete grade?,False,0.0,0.566517,0.99654,0.74528
+What happens to a scholarship if a student takes longer to finish their course than the curriculum allows?,False,1.0,0.89985,0.99654,0.94528
+Ano ang mga violations or misconduct na pwedeng mag cause sa student na matanggal sa ISU scholarship?,False,1.0,0.89985,0.99654,0.94528
+Can a scholarship be terminated if a student is found physically and mentally unfit?,False,0.0,0.89985,0.99654,0.94528
+"What Presidential Decrees laid down the charter of Isabela State University, and when was P.D. 1434 issued?",True,0.0,0.89985,0.99654,0.94528
+"How many campuses and satellite extension campuses does the Isabela State University system maintain, and which regional research centers is it currently hosting?",False,0.0,0.89985,0.99654,0.94528
+"How is the space allocated in the New University Seal, and what mathematical ratio is it patterned after?",False,1.0,0.89985,0.99654,0.94528
+"What do the colors Golden Yellow, Bright Red, Leaf Green, Brown, and Deep Blue symbolize in the ISU University Seal, and what Board Resolution approved the seal?",True,0.0,0.566517,0.0,0.94528
+"What are the Vision, Mission, and Core Value Statement ('ONE ISU for Q-R') of Isabela State University?",False,1.0,0.566517,0.99654,0.94528
+Who wrote the lyrics and composed the music for the ISU Hymn?,True,0.0,0.89985,0.99654,0.74528
+What are the general admission documentary and screening requirements for incoming freshmen at ISU?,True,0.0,0.89985,0.0,0.94528
+What are the minimum English Proficiency Test scores required for foreign students applying to ISU?,False,1.0,0.89985,0.99654,0.94528
+"What is the maximum duration for a Leave of Absence (LOA), and what is required if a returning student has been on LOA for more than two academic years?",True,0.0,0.89985,0.99654,0.94528
+"What are the deadlines for officially dropping and adding subjects, and when will a dropped subject no longer be reflected on the Transcript of Records (TOR)?",False,1.0,0.39985,0.99654,0.611947
+Who recommends and approves the cross-enrollment of an ISU student within the University system or to another Higher Education Institution (HEI)?,False,0.0,0.89985,0.99654,0.94528
+"How many times is a student allowed to shift or change to another major field or program, and what is the minimum residency before shifting?",False,0.0,0.89985,0.99654,0.94528
+What are the step-by-step procedures a student must follow in case of a lost school Identification Card (ID)?,False,1.0,0.89985,0.99654,0.94528
+"What are the admission criteria weights and minimum ratings for programs with and without licensure examinations at ISU, and what percentage of slots is reserved for disadvantaged applicants?",False,1.0,0.89985,0.99654,0.94528
+"How are academic statuses (Good Standing, Warning, Probation, Dismissed, and Permanent Disqualification) defined under ISU's retention policies?",False,1.0,0.89985,0.99654,0.611947
+"What is the rule for calculating a student's maximum residency period, and what are the specific maximum residency years for 2-year, 4-year, 5-year, and 6-year courses?",False,1.0,0.89985,0.99654,0.74528
+"How are students classified per year level (Freshman, Sophomore, Junior, Senior) based on the percentage of curriculum units completed?",False,0.0,0.89985,0.99654,0.611947
+"When must a request for an unprogrammed subject be filed, and what is the maximum semestral academic load allowed for graduating students?",False,0.0,0.566517,0.99654,0.94528
+"How many weeks compose each semester and mid-year term, how long are summative examinations per subject, and what are the valid reasons for taking a special examination?",False,1.0,0.566517,0.99654,0.611947
+"Under ISU class attendance and class size policies, when is a student dropped for excessive absences, how is tardiness counted, and what are the recommended class sizes?",True,0.0,0.566517,0.99654,0.94528
+"What is the percentage equivalent for grades of 1.00, 3.00, and 5.00 at ISU, and what are the rules and fee for completing an Incomplete ('INC.') mark?",False,1.0,0.89985,0.0,0.94528
+"What are the guidelines, fees, and timelines for correcting erroneous entries in the scholastic records of students?",True,0.0,0.89985,0.99654,0.611947
+"What are the GWA requirements and minimum grade qualifications to graduate with Latin Honors (Summa Cum Laude, Magna Cum Laude, and Cum Laude) at ISU?",False,0.0,0.566517,0.99654,0.94528
+"When must a graduating student apply for graduation, and what are the prescribed hood and tassel colors for ICT, Engineering, Agriculture, Education, Business, Nursing, and Criminal Justice Education?",False,1.0,0.89985,0.99654,0.94528
+"For students not covered by Free Higher Education (RA 10931), what is the installment payment breakdown and the schedule for refund of school fees?",False,1.0,0.566517,0.99654,0.611947
+"What is the prescribed weekly schedule for wearing the official school uniform, ordinary attire, and organization uniform for male and female students at ISU?",False,0.0,0.566517,0.99654,0.94528
+"What are the GWA requirements and semestral cash incentives for University Scholars, College Scholars, Entrance Scholars, Publication EIC, and Campus SSC Chairperson under Board Resolution No. 65, s. 2018?",False,1.0,0.89985,0.99654,0.94528
+"Under Board Resolution No. 66, s. 2018, how much cash incentive is awarded to PRC National Board Topnotchers (1st to 10th place) and Regional Placers (1st to 10th place)?",True,0.0,0.89985,0.99654,0.94528
+"How much do students contribute to the Student Mutual Aid Fund, and what are the monetary benefits for each nature of claim?",False,1.0,0.89985,0.99654,0.74528
+What are the terms of the Student Loan Assistance Program and the eligibility requirements for the Student Assistantship (SA) Program?,False,1.0,0.89985,0.99654,0.74528
+"What are the requirements for establishing a new student organization, filing an Activity Permit, imposing fines on non-participating members, and conducting campus raffles?",False,1.0,0.89985,0.99654,0.74528
+"What are the operating hours of the University Library, and what are the entry requirements for ISU students and outside researchers?",False,0.0,0.89985,0.99654,0.611947
+"How does the Student Manual distinguish between Minor Offenses and Major Offenses, and what are the corresponding penalties for 1st, 2nd, and 3rd offenses?",True,0.0,0.566517,0.99654,0.94528
+"How do the investigating bodies differ when a dispute is (a) investigated by the OSAS Committee on Investigation, (b) between or among students within a campus, and (c) between students of different ISU campuses?",False,1.0,0.89985,0.99654,0.94528
+"Under BOR Resolution No. 58, s. 2018, how many curricular programs were approved for revision, and what degrees are offered under the College of Computing Studies, Information and Communication Technology (CCSICT) at Echague Campus?",True,0.0,0.566517,0.99654,0.74528
+"Under Appendix C, what are the mechanics, sampling method, sample size, payment responsibility, and rehabilitation procedures for the Mandatory Random Drug Testing of Students?",False,0.0,0.89985,0.99654,0.74528
+"What does the Code of Conduct (Appendix G) state regarding hair dye and male earrings, and what are the timelines for summons, preliminary meeting, decision, and appeal under the College Committee on Discipline (Appendix H)?",False,1.0,0.89985,0.99654,0.74528
+"Who approves the use of the University Seal (Appendix J) and the posting of banners/streamers (Appendix I), and how early must local off-campus activities be announced to students, faculty, and parents under CMO No. 63, s. 2017 (Appendix S)?",False,1.0,0.39985,0.99654,0.94528
+"Based on the ISU Echague Activity Permit form, what is its document code and effectivity date, what types of organizations are listed, and who are the recommending and approving signatories?",True,0.0,0.39985,0.99654,0.611947
+"What is the document code and effectivity date of the SSC General Election Certificate of Candidacy form, and what nine (9) items or qualifications must a candidate declare?",False,1.0,0.89985,0.99654,0.611947
+What are the twelve (12) Institutional Student Programs and Services (A to L) outlined in the standalone Institutional Student Programs and Services document?,True,0.0,0.89985,0.99654,0.611947
+"According to the Institutional Student Programs and Services document, what specific accommodations and provisions are given under Health Services, Services for Students with Special Needs, Student Housing, and Food Services?",True,0.0,0.89985,0.99654,0.74528
+"What is the document code, effectivity date, and ISO certification registration number shown on the OSAS Student Organization Unit's Oath to Office form, and what pledge does an elected officer take?",False,0.0,0.89985,0.99654,0.611947
+"What behaviors are strictly prohibited under the Field Trip Code of Conduct in the Parents' Consent Form, and what is the immediate consequence if a student violates these rules?",True,0.0,0.89985,0.99654,0.74528
+"Does the Parents' Consent Form require notarization, and what is the specific penalty stated at the bottom of the form for any forgery?",False,1.0,0.89985,0.99654,0.94528

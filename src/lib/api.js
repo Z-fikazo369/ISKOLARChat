@@ -49,6 +49,90 @@ export async function apiFetch(path, options = {}) {
   }
 }
 
+/**
+ * Stream a POST request as Server-Sent Events and deliver parsed events
+ * to caller-supplied callbacks.
+ *
+ * @param {string} path        – API path (e.g. "/api/chat/stream")
+ * @param {object} body        – JSON-serializable request body
+ * @param {object} callbacks
+ *   onSources({sources, escalated, request_id}) – first event
+ *   onDelta(text)                                – each answer token
+ *   onDone({answer})                             – stream finished
+ *   onError(errorMessage)                        – backend or network error
+ *
+ * Returns a Promise that resolves when the stream ends.
+ */
+export async function apiStream(path, body, { onSources, onDelta, onDone, onError }) {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_URL}${path}`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(session ? { Authorization: `Bearer ${session.access_token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Request failed (${res.status})`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      // SSE frames are separated by double newlines
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop(); // keep incomplete frame in buffer
+
+      for (const part of parts) {
+        if (!part.trim()) continue;
+        let eventType = "message";
+        let dataStr = "";
+        for (const line of part.split("\n")) {
+          if (line.startsWith("event: ")) {
+            eventType = line.slice(7);
+          } else if (line.startsWith("data: ")) {
+            dataStr += line.slice(6);
+          }
+        }
+        if (!dataStr) continue;
+        try {
+          const data = JSON.parse(dataStr);
+          if (eventType === "sources" && onSources) onSources(data);
+          else if (eventType === "delta" && onDelta) onDelta(data);
+          else if (eventType === "done" && onDone) onDone(data);
+          else if (eventType === "error" && onError) onError(data.detail || "Stream error");
+        } catch {
+          // malformed JSON frame — skip
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") {
+      if (onError) onError("The request timed out. Please try again.");
+    } else {
+      throw err;
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // multipart upload — same auth, but the browser sets the Content-Type
 // (with boundary) itself, so we must not set it manually
 export async function apiUpload(path, formData) {

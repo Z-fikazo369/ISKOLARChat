@@ -21,6 +21,9 @@ _MIN_IMAGE_BYTES = 5_000
 
 
 def _data_url(image_bytes: bytes) -> str:
+    # RISK: always labels the bytes image/jpeg, even for PNG/WEBP (PDF-embedded
+    # images and student uploads can be either). chat.py::_mime_for does this
+    # correctly; a mismatched MIME may make Moondream reject or misread the image.
     return f"data:image/jpeg;base64,{base64.b64encode(image_bytes).decode()}"
 
 
@@ -44,6 +47,8 @@ def caption_image(image_bytes: bytes) -> str | None:
         return None
 
 
+# DEAD CODE: only caller is the Moondream branch in routers/chat.py, which is
+# unreachable (see BUG on Settings.vision_model in config.py).
 def query_image(image_bytes: bytes, question: str) -> str | None:
     """Visual question answering — used for student-attached images."""
     s = get_settings()

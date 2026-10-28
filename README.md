@@ -14,7 +14,7 @@
 - 🙋 **Human-in-the-Loop (HITL)** — unanswerable queries escalate to an admin dashboard; verified answers are **re-ingested into the knowledge base** (knowledge loop)
 - 📄 **Multimodal ingestion** — PyMuPDF text extraction, tables → markdown, embedded images captioned by **Moondream**
 - 🖼️ **Student file & image Q&A** — attach a PDF/DOCX/TXT or a photographed document; images are read by a vision LLM (document OCR)
-- 🎛️ **Model picker** — Claude-style selector for model variant (Flash/Pro/R1) and thinking effort (Low/Medium/Max)
+- ⚡ **Shared semantic answer cache** — reuses high-confidence answers across backend instances and invalidates them when the knowledge base changes
 - 🗂️ **Persistent chat history**, 🌗 light/dark mode, ⚡ live-updating admin dashboards
 - 🔐 Supabase Auth + Row-Level Security, role-based access (student / admin / superadmin), per-user rate limiting
 

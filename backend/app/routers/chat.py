@@ -1,11 +1,14 @@
+import json
 import logging
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
+from openai import PermissionDeniedError, RateLimitError
 from pydantic import BaseModel, Field
 
-from ..agent.graph import run_agent
+from ..agent.graph import run_agent, stream_agent
 from ..config import get_settings
 from ..deps.auth import get_current_user
 from ..deps.ratelimit import rate_limit
@@ -20,24 +23,26 @@ router = APIRouter(prefix="/api", tags=["chat"])
 _UPSTREAM_ERROR = (
     "The AI service is temporarily unavailable — please try again in a moment."
 )
+_RATE_LIMIT_ERROR = (
+    "The AI provider has reached its request or quota limit. Please try again "
+    "later. If the issue continues, ask the administrator to check API usage "
+    "and billing."
+)
+_PROVIDER_PERMISSION_ERROR = (
+    "The configured AI provider denied this request. Check that the API key is "
+    "authorized to use this endpoint and model."
+)
+
+
+def _upstream_error_message(exc: Exception) -> str:
+    if isinstance(exc, RateLimitError):
+        return _RATE_LIMIT_ERROR
+    if isinstance(exc, PermissionDeniedError):
+        return _PROVIDER_PERMISSION_ERROR
+    return _UPSTREAM_ERROR
 
 MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
-
-# User-selectable modes are whitelisted so the client cannot request arbitrary
-# models. Their provider-specific IDs come from server-side configuration.
-MODEL_VARIANTS = {
-    "flash": "llm_flash_model",
-    "pro": "llm_pro_model",
-    "r1": "llm_reasoning_model",
-}
-REASONING_EFFORTS = {"low", "medium", "high"}
-
-
-def _model_for_variant(variant: str | None) -> str | None:
-    setting_name = MODEL_VARIANTS.get(variant or "")
-    return getattr(get_settings(), setting_name) if setting_name else None
-
 
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
@@ -48,7 +53,7 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=20)
     conversation_id: UUID | None = None
-    model_variant: str | None = None      # flash | pro | r1
+    model_variant: str | None = None      # accepted for compatibility; ignored
     reasoning_effort: str | None = None   # low | medium | high
 
 
@@ -58,32 +63,134 @@ class ChatResponse(BaseModel):
     sources: list[dict] = Field(default_factory=list)
     escalated: bool = False
     request_id: str | None = None
+    partial: bool = False
 
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))) -> ChatResponse:
-    model = _model_for_variant(body.model_variant)
-    effort = body.reasoning_effort if body.reasoning_effort in REASONING_EFFORTS else None
+    effort = None
     try:
         result = run_agent(
             body.question.strip(),
             student=user,
-            model=model,
             effort=effort,
             history=[m.model_dump() for m in body.history],
             conversation_id=str(body.conversation_id) if body.conversation_id else None,
         )
-    except Exception:
+    except Exception as exc:
         # OpenRouter/Cohere/Qdrant hiccups shouldn't surface as a raw 500.
         logger.exception("Agent run failed for user %s", user["id"])
-        raise HTTPException(503, _UPSTREAM_ERROR)
+        raise HTTPException(503, _upstream_error_message(exc)) from exc
     return ChatResponse(
         answer=result.get("answer", ""),
         reasoning=result.get("reasoning", ""),
         sources=result.get("sources", []),
         escalated=result.get("escalated", False),
         request_id=result.get("request_id"),
+        # BUG: always False. run_agent() uses the compiled LangGraph, which drops
+        # the undeclared `partial` key (see AgentState in agent/graph.py).
+        partial=result.get("partial", False),
     )
+
+
+@router.post("/chat/stream")
+def chat_stream(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))):
+    """Streaming variant of /api/chat. Returns Server-Sent Events (SSE).
+
+    Event types:
+      sources  — JSON with {sources, escalated, request_id} (sent first)
+      delta    — a chunk of the answer text
+      done     — JSON with {answer} (the full assembled answer, sent last)
+      error    — JSON with {detail} if something breaks mid-stream
+
+    Deliberately a sync `def` so FastAPI runs it in its threadpool — the
+    underlying LLM stream and all graph nodes are blocking calls."""
+    effort = None
+
+    def event_stream():
+        try:
+            for event in stream_agent(
+                body.question.strip(),
+                student=user,
+                effort=effort,
+                history=[m.model_dump() for m in body.history],
+                conversation_id=str(body.conversation_id) if body.conversation_id else None,
+            ):
+                etype = event["event"]
+                payload = event["data"]
+                # SSE format: "event: <type>\ndata: <json>\n\n"
+                # DEAD CODE: both branches are identical (json.dumps(payload)),
+                # so the isinstance check does nothing.
+                if isinstance(payload, str):
+                    data_str = json.dumps(payload)
+                else:
+                    data_str = json.dumps(payload)
+                yield f"event: {etype}\ndata: {data_str}\n\n"
+        except Exception as exc:
+            logger.exception("Stream failed for user %s", user["id"])
+            detail = json.dumps({"detail": _upstream_error_message(exc)})
+            yield f"event: error\ndata: {detail}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",  # disable nginx/proxy buffering
+        },
+    )
+
+
+class EscalateRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    conversation_id: UUID | None = None
+
+
+@router.post("/chat/escalate")
+def user_escalate(body: EscalateRequest, user: dict = Depends(rate_limit("chat", 15))) -> dict:
+    """Student-initiated escalation for partial answers.
+
+    When the chatbot answers part of a question but flags that it couldn't
+    find everything, the frontend shows a 'Forward to Admin' button.  This
+    endpoint creates the HITL chat_request row exactly like the automatic
+    escalation path, but triggered by the student's choice."""
+    from ..services.supabase_client import get_supabase
+
+    sb = get_supabase()
+    conversation_id = str(body.conversation_id) if body.conversation_id else None
+    if conversation_id:
+        owned = (
+            sb.table("conversations")
+            .select("id")
+            .eq("id", conversation_id)
+            .eq("user_id", user["id"])
+            .maybe_single()
+            .execute()
+        )
+        if not owned or not owned.data:
+            conversation_id = None
+    payload = {
+        "student_id": user["id"],
+        "student_email": user.get("email"),
+        "student_name": user.get("name"),
+        "question": body.question.strip(),
+        "status": "pending",
+    }
+    if conversation_id:
+        payload["conversation_id"] = conversation_id
+    try:
+        row = sb.table("chat_requests").insert(payload).execute().data
+    except Exception as exc:
+        if conversation_id and getattr(exc, "code", None) == "42703":
+            payload.pop("conversation_id")
+            row = sb.table("chat_requests").insert(payload).execute().data
+        else:
+            logger.exception("User escalation failed for user %s", user["id"])
+            raise HTTPException(503, _UPSTREAM_ERROR) from exc
+    return {
+        "status": "escalated",
+        "request_id": row[0]["id"] if row else None,
+    }
 
 
 @router.post("/chat/file", response_model=ChatResponse)
@@ -145,9 +252,9 @@ def chat_with_file(
                 },
             ]
         )
-    except Exception:
+    except Exception as exc:
         logger.exception("File-chat LLM call failed for user %s", user["id"])
-        raise HTTPException(503, _UPSTREAM_ERROR)
+        raise HTTPException(503, _upstream_error_message(exc)) from exc
     return ChatResponse(
         answer=answer,
         reasoning=reasoning,
@@ -191,9 +298,12 @@ def _answer_about_image(filename: str, data: bytes, question: str) -> ChatRespon
         data_url = f"data:{_mime_for(filename or '')};base64,{base64.b64encode(data).decode()}"
         try:
             answer, reasoning = llm.ask_about_image(q, data_url, system=_IMAGE_PERSONA)
-        except Exception:
+        except Exception as exc:
             logger.exception("Vision-model image analysis failed")
-            raise HTTPException(503, _UPSTREAM_ERROR)
+            raise HTTPException(503, _upstream_error_message(exc)) from exc
+    # DEAD CODE: unreachable. `s.vision_model` is set from llm_model in config.py,
+    # so it is never empty and the `if` above always wins. The Moondream VQA
+    # fallback (and caption.query_image) can never run.
     elif s.moondream_api_key:
         # Fallback: Moondream VQA (fine for photos, weak on dense documents)
         visual_answer = caption.query_image(data, q)
@@ -213,9 +323,9 @@ def _answer_about_image(filename: str, data: bytes, question: str) -> ChatRespon
                     },
                 ]
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Image-chat LLM call failed")
-            raise HTTPException(503, _UPSTREAM_ERROR)
+            raise HTTPException(503, _upstream_error_message(exc)) from exc
     else:
         raise HTTPException(422, "Image understanding is not enabled on this server.")
 

@@ -390,7 +390,7 @@ export default function AdminDashboard() {
       fontFamily: "inherit",
     },
     main: { padding: "28px", maxWidth: "1200px", margin: "0 auto" },
-    tabs: { display: "flex", gap: "8px", marginBottom: "24px" },
+    tabs: { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "24px" },
     card: {
       background: "rgba(22,163,74,0.03)",
       border: "1px solid rgba(22,163,74,0.15)",
@@ -998,6 +998,7 @@ export default function AdminDashboard() {
             </div>
           </>
         )}
+
       </div>
     </div>
   );

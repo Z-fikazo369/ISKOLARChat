@@ -6,6 +6,10 @@ from pydantic import BaseModel, Field
 from ..deps.auth import require_admin
 from ..pipeline.ingest import ingest_hitl_answer
 from ..services import bm25, vectorstore
+from ..services.semantic_cache import (
+    remove_verified_answer,
+    store as cache_store,
+)
 from ..services.supabase_client import get_supabase
 
 logger = logging.getLogger(__name__)
@@ -75,6 +79,26 @@ def resolve(request_id: str, body: ResolveRequest, admin: dict = Depends(require
         ) from exc
     if not updated.data:
         raise HTTPException(409, "This query was rejected or deleted in the meantime.")
+    cache_store(
+        row.data["question"],
+        None,
+        {
+            "answer": answer,
+            "reasoning": "",
+            "sources": [
+                {
+                    "document_name": "Admin-verified answer",
+                    "page": None,
+                    "source": "hitl_answer",
+                    "snippet": f"Q: {row.data['question']}\nA: {answer}"[:200],
+                }
+            ],
+            "escalated": False,
+            "partial": False,
+        },
+        verified=True,
+        request_id=request_id,
+    )
     return {"status": "answered", "ingested": True}
 
 
@@ -129,7 +153,22 @@ def delete_request(request_id: str, _admin: dict = Depends(require_admin)) -> di
     if not row or not row.data:
         raise HTTPException(404, "Chat request not found")
 
+    try:
+        remove_verified_answer(request_id)
+    except Exception as exc:
+        logger.exception(
+            "Verified cache cleanup failed for HITL query %s", request_id
+        )
+        raise HTTPException(
+            503, "Couldn't invalidate the cached answer. Please retry."
+        ) from exc
+
     # Forget the ingested answer (no-op if the query was never answered).
+    # BUG: a failure here is only logged and the request row is deleted anyway
+    # below. The docstring promises the system "stops remembering" the query, but
+    # if Qdrant/BM25 cleanup fails the hitl_<id> chunk stays in the knowledge base
+    # with no chat_requests row left to retry from (scripts/cleanup_hitl.py is the
+    # only way to find it). Fix: return 503 here, like remove_verified_answer above.
     try:
         vectorstore.delete_document_chunks(f"hitl_{request_id}")
         bm25.rebuild_and_publish()

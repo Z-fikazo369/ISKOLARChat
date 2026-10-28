@@ -136,6 +136,7 @@ def main() -> None:
         rows = collect("agentic", delay=args.delay)
     else:
         print(f"Using cached eval/collected_agentic.json ({len(rows)} rows) — "
+              
               "pass --recollect to redo")
 
     judge_llm, _ = build_judge()

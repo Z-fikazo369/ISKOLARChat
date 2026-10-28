@@ -47,6 +47,12 @@ def main() -> None:
     for doc_id in orphans:
         vectorstore.delete_document_chunks(doc_id)
         print(f"Deleted {doc_id}")
+    # BUG: rebuild_index() only rebuilds THIS script's local index, which dies when
+    # the script exits. The running backend instances are never told the knowledge
+    # base changed (no version bump) and the generated semantic cache is not
+    # flushed, so deleted HITL answers can keep appearing in cached answers and
+    # in live BM25 results until each instance's 15-minute self-heal rebuild.
+    # Use bm25.rebuild_and_publish() instead.
     bm25.rebuild_index()
     print(f"\nDone. Removed {len(orphans)} orphaned answer(s) and rebuilt BM25.")
 

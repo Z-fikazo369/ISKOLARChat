@@ -45,13 +45,20 @@ def _normalize_queries(queries: list[str], limit: int) -> list[str]:
 
 
 def _rrf_merge(streams: list[list[dict]], k: int) -> dict[str, dict]:
-    """Accumulate RRF scores across result streams, keyed by chunk id."""
-    fused: dict[str, dict] = {}
-    for stream in streams:
-        for rank, chunk in enumerate(stream, start=1):
-            entry = fused.setdefault(chunk["id"], {**chunk, "rrf_score": 0.0})
-            entry["rrf_score"] += 1.0 / (k + rank)
-    return fused
+     """Accumulate RRF scores across result streams, keyed by chunk id."""
+     fused_score: dict[str, dict] = {}
+     for stream in streams:
+         for rank, chunk in enumerate(stream, start=1):
+             # BUG (mislabel): setdefault keeps whichever stream's dict arrived
+             # FIRST, including its "score". Semantic streams come first, so
+             # that is Qdrant cosine similarity -- but a chunk found ONLY by BM25
+             # keeps its raw BM25 score (unbounded, different scale). compare.py
+             # reports this "score" as `semantic_score`, so BM25-only chunks show
+             # a bogus "semantic" number. Fix: store score_semantic / score_bm25
+             # separately instead of one shared "score".
+             entry = fused_score.setdefault(chunk["id"], {**chunk, "rrf_score": 0.0})
+             entry["rrf_score"] += 1.0 / (k + rank)
+     return fused_score
 
 
 def hybrid_search(queries: list[str]) -> list[dict]:
@@ -76,6 +83,6 @@ def hybrid_search(queries: list[str]) -> list[dict]:
     keyword_futs = [pool.submit(run_keyword, q) for q in normalized_queries]
     streams = [future.result() for future in semantic_futs + keyword_futs]
 
-    fused = _rrf_merge(streams, s.rrf_k)
-    ranked = sorted(fused.values(), key=lambda c: c["rrf_score"], reverse=True)
+    fused_score = _rrf_merge(streams, s.rrf_k)
+    ranked = sorted(fused_score.values(), key=lambda c: c["rrf_score"], reverse=True)
     return ranked[: s.final_top_k]
