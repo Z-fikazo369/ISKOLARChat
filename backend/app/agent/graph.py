@@ -62,6 +62,15 @@ _NON_STANDALONE_CACHE_PREFIX_RE = re.compile(
     r"will|would|am|is|are|was|were|should|i|we|you|they|he|she)\b",
     re.IGNORECASE,
 )
+# Every question is about the same university, so its name carries no meaning
+# for cache matching, yet it dominates the embedding: the follow-up rewrite
+# "requirements for admission to Isabela State University" scored 0.65 against
+# a cached "admission requirements" (threshold 0.93). Cache keys drop it.
+_UNIVERSITY_NAME_RE = re.compile(
+    r"\s*\b(?:(?:at|in|of|for|to|from|sa|ng)\s+)?(?:the\s+)?"
+    r"(?:isabela\s+state\s+university|isu)(?:'s)?\b",
+    re.IGNORECASE,
+)
 
 # How long a request waits for an identical in-flight question before it
 # computes the answer itself (a sync route holds a worker thread meanwhile),
@@ -627,7 +636,22 @@ def _is_cacheable(question: str, history: list[dict] | None) -> bool:
     return _cache_query(question, history) is not None
 
 
+def _without_university_name(query: str) -> str:
+    """Drop the university name; any other query is returned unchanged."""
+    if not _UNIVERSITY_NAME_RE.search(query):
+        return query
+    stripped = " ".join(_UNIVERSITY_NAME_RE.sub("", query).split()).strip(" \t?.!,")
+    return stripped or query
+
+
 def _cache_query(question: str, history: list[dict] | None) -> str | None:
+    """Reusable cache key for a question, or None for context-dependent
+    follow-ups that must not be served from the shared cache."""
+    resolved = _resolve_cache_query(question, history)
+    return _without_university_name(resolved) if resolved is not None else None
+
+
+def _resolve_cache_query(question: str, history: list[dict] | None) -> str | None:
     """Resolve a clear topic-switch follow-up to a reusable standalone query."""
     stripped_question = question.strip()
     is_contextual = bool(_CONTEXTUAL_FOLLOWUP_RE.match(stripped_question))
