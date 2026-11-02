@@ -7,7 +7,7 @@ import { apiFetch, apiUpload, apiStream } from "../../lib/api";
 import {
   Plus, Send, Paperclip, MessageSquare, LogOut,
   GraduationCap, X, BookOpen, AlertCircle,
-  Trash2, Menu, ChevronLeft, Check,
+  Trash2, Menu, ChevronLeft, Check, Square,
 } from "lucide-react";
 
 import { useTitle } from "../../hooks/useTitle";
@@ -108,6 +108,9 @@ export default function StudentDashboard() {
 
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  // Stop button: aborts the in-flight streamed answer instead of a page refresh.
+  const [canStop, setCanStop] = useState(false);
+  const streamAbortRef = useRef(null);
   const [attachedFile, setAttachedFile] = useState(null);
   const [hitlToast, setHitlToast] = useState(null); // "admin answered your question" banner
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -473,76 +476,98 @@ export default function StudentDashboard() {
         let streamedPartial = false;
         let finalAnswer = "";
         let streamError = null;
+        const stopController = new AbortController();
+        streamAbortRef.current = stopController;
+        setCanStop(true);
 
-        await apiStream(
-          "/api/chat/stream",
-          {
-            question: userInput,
-            history,
-            conversation_id: chatId !== DRAFT_ID ? chatId : null,
-          },
-          {
-            onSources: ({ sources, escalated, request_id }) => {
-              streamedSources = sources || [];
-              streamedEscalated = escalated;
-              streamedRequestId = request_id;
-              // Update the placeholder with sources/escalated info
-              setChats((prev) =>
-                prev.map((c) =>
-                  c.id !== chatId
-                    ? c
-                    : {
-                        ...c,
-                        messages: c.messages.map((m) =>
-                          m.id !== aiMsgId
-                            ? m
-                            : { ...m, sources: streamedSources, escalated: streamedEscalated }
-                        ),
-                      }
-                )
-              );
+        try {
+          await apiStream(
+            "/api/chat/stream",
+            {
+              question: userInput,
+              history,
+              conversation_id: chatId !== DRAFT_ID ? chatId : null,
             },
-            onDelta: (text) => {
-              finalAnswer += text;
-              // Strip [PARTIAL] marker from display so it never flashes on screen
-              const display = finalAnswer.replace(/\s*\[PARTIAL\]\s*$/, "");
-              // Update the message content incrementally
-              setChats((prev) =>
-                prev.map((c) =>
-                  c.id !== chatId
-                    ? c
-                    : {
-                        ...c,
-                        messages: c.messages.map((m) =>
-                          m.id !== aiMsgId ? m : { ...m, content: display }
-                        ),
-                      }
-                )
-              );
-            },
-            onDone: ({ answer, partial }) => {
-              finalAnswer = answer || finalAnswer;
-              streamedPartial = partial || false;
-            },
-            onError: (detail) => {
-              streamError = detail;
-            },
-          }
-        );
+            {
+              signal: stopController.signal,
+              onSources: ({ sources, escalated, request_id }) => {
+                streamedSources = sources || [];
+                streamedEscalated = escalated;
+                streamedRequestId = request_id;
+                // Update the placeholder with sources/escalated info
+                setChats((prev) =>
+                  prev.map((c) =>
+                    c.id !== chatId
+                      ? c
+                      : {
+                          ...c,
+                          messages: c.messages.map((m) =>
+                            m.id !== aiMsgId
+                              ? m
+                              : { ...m, sources: streamedSources, escalated: streamedEscalated }
+                          ),
+                        }
+                  )
+                );
+              },
+              onDelta: (text) => {
+                finalAnswer += text;
+                // Strip [PARTIAL] marker from display so it never flashes on screen
+                const display = finalAnswer.replace(/\s*\[PARTIAL\]\s*$/, "");
+                // Update the message content incrementally
+                setChats((prev) =>
+                  prev.map((c) =>
+                    c.id !== chatId
+                      ? c
+                      : {
+                          ...c,
+                          messages: c.messages.map((m) =>
+                            m.id !== aiMsgId ? m : { ...m, content: display }
+                          ),
+                        }
+                  )
+                );
+              },
+              onDone: ({ answer, partial }) => {
+                finalAnswer = answer || finalAnswer;
+                streamedPartial = partial || false;
+              },
+              onError: (detail) => {
+                streamError = detail;
+              },
+            }
+          );
+        } finally {
+          streamAbortRef.current = null;
+          setCanStop(false);
+        }
 
-        if (streamError) {
+        const stopped = stopController.signal.aborted;
+        if (streamError && !stopped) {
           throw new Error(streamError);
         }
-        aiMsg = {
-          id: aiMsgId,
-          role: "assistant",
-          content: finalAnswer,
-          sources: streamedSources,
-          escalated: streamedEscalated,
-          partial: streamedPartial,
-          partialQuestion: streamedPartial ? userInput : null,
-          streaming: false,
-        };
+        const shownAnswer = finalAnswer.replace(/\s*\[PARTIAL\]\s*$/, "");
+        aiMsg = stopped && !shownAnswer.trim()
+          ? {
+              // Stopped before any text arrived: show a note, but keep it out
+              // of the saved history and of the context sent with follow-ups.
+              id: aiMsgId,
+              role: "assistant",
+              content: "",
+              stopped: true,
+              error: true,
+            }
+          : {
+              id: aiMsgId,
+              role: "assistant",
+              content: stopped ? shownAnswer : finalAnswer,
+              sources: streamedSources,
+              escalated: streamedEscalated,
+              partial: stopped ? false : streamedPartial,
+              partialQuestion: !stopped && streamedPartial ? userInput : null,
+              stopped,
+              streaming: false,
+            };
         // Final update — remove streaming flag, set definitive content
         setChats((prev) =>
           prev.map((c) =>
@@ -558,7 +583,7 @@ export default function StudentDashboard() {
         );
       }
       // Persist the completed AI message to Supabase
-      if (chatId !== DRAFT_ID) {
+      if (chatId !== DRAFT_ID && !aiMsg.error) {
         const { error: msgError } = await supabase
           .from("messages")
           .insert({
@@ -612,6 +637,13 @@ export default function StudentDashboard() {
     }
     setLoading(false);
   };
+
+  const handleStop = () => {
+    streamAbortRef.current?.abort();
+  };
+
+  // Leaving the page mid-answer stops the stream instead of leaving it running.
+  useEffect(() => () => streamAbortRef.current?.abort(), []);
 
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -709,10 +741,6 @@ export default function StudentDashboard() {
       overflow: "hidden",
       textOverflow: "ellipsis",
       marginBottom: "2px",
-    },
-    chatItemSub: {
-      fontSize: "11px",
-      color: "var(--muted-foreground)",
     },
     sidebarFooter: {
       padding: "12px",
@@ -1095,9 +1123,6 @@ export default function StudentDashboard() {
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={s.chatItemTitle}>{chat.title}</div>
-                    <div style={s.chatItemSub}>
-                      {chat.messages.length} message{chat.messages.length !== 1 ? "s" : ""}
-                    </div>
                   </div>
                   <button
                     onClick={(e) => handleDeleteChat(chat, e)}
@@ -1229,6 +1254,12 @@ export default function StudentDashboard() {
                       </div>
                     ) : (
                       msg.content
+                    )}
+                    {msg.stopped && (
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: msg.content ? "10px" : 0, fontSize: "12px", color: "var(--muted-foreground)" }}>
+                        <Square size={10} />
+                        {msg.content ? "Stopped" : "You stopped this response."}
+                      </div>
                     )}
                     {msg.escalated && (
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "10px", fontSize: "12px", color: "#16a34a" }}>
@@ -1406,17 +1437,29 @@ export default function StudentDashboard() {
 
               <div style={{ flex: 1 }} />
 
-              <button
-                style={{
-                  ...s.sendBtn,
-                  opacity: (!input.trim() && !attachedFile) || loading || !historyReady ? 0.4 : 1,
-                  cursor: (!input.trim() && !attachedFile) || loading || !historyReady ? "not-allowed" : "pointer",
-                }}
-                onClick={handleSend}
-                disabled={(!input.trim() && !attachedFile) || loading || !historyReady}
-              >
-                <Send size={16} color="#fff" />
-              </button>
+              {canStop ? (
+                <button
+                  style={{ ...s.sendBtn, cursor: "pointer" }}
+                  onClick={handleStop}
+                  title="Stop generating"
+                  aria-label="Stop generating"
+                >
+                  <Square size={13} color="#fff" fill="#fff" />
+                </button>
+              ) : (
+                <button
+                  style={{
+                    ...s.sendBtn,
+                    opacity: (!input.trim() && !attachedFile) || loading || !historyReady ? 0.4 : 1,
+                    cursor: (!input.trim() && !attachedFile) || loading || !historyReady ? "not-allowed" : "pointer",
+                  }}
+                  onClick={handleSend}
+                  disabled={(!input.trim() && !attachedFile) || loading || !historyReady}
+                  aria-label="Send message"
+                >
+                  <Send size={16} color="#fff" />
+                </button>
+              )}
             </div>
           </div>
 

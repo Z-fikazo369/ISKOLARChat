@@ -60,16 +60,22 @@ export async function apiFetch(path, options = {}) {
  *   onDelta(text)                                – each answer token
  *   onDone({answer})                             – stream finished
  *   onError(errorMessage)                        – backend or network error
+ *   signal                                       – optional AbortSignal; aborting
+ *                                                  it (Stop button) ends the stream
+ *                                                  quietly, without onError
  *
  * Returns a Promise that resolves when the stream ends.
  */
-export async function apiStream(path, body, { onSources, onDelta, onDone, onError }) {
+export async function apiStream(path, body, { onSources, onDelta, onDone, onError, signal }) {
   const {
     data: { session },
   } = await supabase.auth.getSession();
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  const stopFromCaller = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", stopFromCaller, { once: true });
   try {
     const res = await fetch(`${API_URL}${path}`, {
       method: "POST",
@@ -124,12 +130,15 @@ export async function apiStream(path, body, { onSources, onDelta, onDone, onErro
     }
   } catch (err) {
     if (err.name === "AbortError") {
+      // Stopped by the user — the caller already knows; not an error.
+      if (signal?.aborted) return;
       if (onError) onError("The request timed out. Please try again.");
     } else {
       throw err;
     }
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener("abort", stopFromCaller);
   }
 }
 
