@@ -43,10 +43,6 @@ export default function StudentSignup() {
     e.preventDefault();
     setError("");
 
-    if (!email.endsWith(".edu") && !email.endsWith(".edu.ph")) {
-      setError("Please use a valid .edu email address.");
-      return;
-    }
     if (password !== confirmPassword) {
       setError("Passwords don't match.");
       return;
@@ -282,7 +278,7 @@ export default function StudentSignup() {
             <form onSubmit={handleEmailSignup}>
               <input
                 type="email"
-                placeholder="your.email@university.edu"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 style={s.input}

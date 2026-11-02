@@ -104,6 +104,21 @@ check the OpenRouter key and account settings.
   backend cache metrics endpoints. Cache-hit counts indicate when the agent
   pipeline was skipped; they are not an exact count of Gemini tokens saved.
 
+## Sign-up and usage limits
+
+Students and visitors can sign up with any Google account or email (migration
+`supabase/0019_open_signup_any_email.sql` removed the `.edu`-only rule); no
+approval is needed. One person may create several accounts, so usage is bounded
+per account instead (admins are exempt from the daily caps):
+
+```env
+CHAT_LIMIT_PER_MINUTE=15
+CHAT_LIMIT_PER_DAY=50        # questions per account per 24 h (0 = no daily cap)
+FILE_LIMIT_PER_MINUTE=6
+FILE_LIMIT_PER_DAY=10        # questions about attached files
+ESCALATE_LIMIT_PER_DAY=10    # "Forward to admin" requests
+```
+
 ## Architecture v2 switches
 
 Latency/scalability features (local JWT auth, fast LLM lane, Qdrant native

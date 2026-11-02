@@ -118,6 +118,15 @@ class Settings:
     # database RPC is temporarily unavailable, the backend falls back locally.
     rate_limit_backend: str = os.getenv("RATE_LIMIT_BACKEND", "supabase").strip().lower()
 
+    # Per-account limits. Sign-up is open to any Google account, so these caps
+    # (not account approval) keep usage and provider cost bounded. A daily cap
+    # of 0 disables it. Admins are exempt from daily caps.
+    chat_limit_per_minute: int = int(os.getenv("CHAT_LIMIT_PER_MINUTE", "15"))
+    chat_limit_per_day: int = int(os.getenv("CHAT_LIMIT_PER_DAY", "50"))
+    file_limit_per_minute: int = int(os.getenv("FILE_LIMIT_PER_MINUTE", "6"))
+    file_limit_per_day: int = int(os.getenv("FILE_LIMIT_PER_DAY", "10"))
+    escalate_limit_per_day: int = int(os.getenv("ESCALATE_LIMIT_PER_DAY", "10"))
+
     # Threads available to sync routes. Every streaming answer holds one for
     # its whole duration, so this caps concurrent chats per instance
     # (Starlette's default is 40).

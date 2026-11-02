@@ -41,6 +41,28 @@ def _upstream_error_message(exc: Exception) -> str:
         return _PROVIDER_PERMISSION_ERROR
     return _UPSTREAM_ERROR
 
+_settings = get_settings()
+# /chat and /chat/stream share one counter, so switching endpoints does not
+# double a student's allowance.
+_chat_limit = rate_limit(
+    "chat",
+    _settings.chat_limit_per_minute,
+    daily_max=_settings.chat_limit_per_day,
+    daily_label="questions",
+)
+_file_limit = rate_limit(
+    "file",
+    _settings.file_limit_per_minute,
+    daily_max=_settings.file_limit_per_day,
+    daily_label="file questions",
+)
+_escalate_limit = rate_limit(
+    "escalate",
+    5,
+    daily_max=_settings.escalate_limit_per_day,
+    daily_label="requests to the admin staff",
+)
+
 MAX_FILE_BYTES = 15 * 1024 * 1024  # 15 MB
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -67,7 +89,7 @@ class ChatResponse(BaseModel):
 
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))) -> ChatResponse:
+def chat(body: ChatRequest, user: dict = Depends(_chat_limit)) -> ChatResponse:
     effort = None
     try:
         result = run_agent(
@@ -92,7 +114,7 @@ def chat(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))) -> Cha
 
 
 @router.post("/chat/stream")
-def chat_stream(body: ChatRequest, user: dict = Depends(rate_limit("chat", 15))):
+def chat_stream(body: ChatRequest, user: dict = Depends(_chat_limit)):
     """Streaming variant of /api/chat. Returns Server-Sent Events (SSE).
 
     Event types:
@@ -137,7 +159,7 @@ class EscalateRequest(BaseModel):
 
 
 @router.post("/chat/escalate")
-def user_escalate(body: EscalateRequest, user: dict = Depends(rate_limit("chat", 15))) -> dict:
+def user_escalate(body: EscalateRequest, user: dict = Depends(_escalate_limit)) -> dict:
     """Student-initiated escalation for partial answers.
 
     When the chatbot answers part of a question but flags that it couldn't
@@ -189,7 +211,7 @@ def chat_with_file(
     # multipart field is not Pydantic-validated, so without this a huge
     # "question" would balloon the LLM prompt and the cost per request.
     file: UploadFile = File(...),
-    user: dict = Depends(rate_limit("file", 6)),
+    user: dict = Depends(_file_limit),
 ) -> ChatResponse:
     """Answer a question about a student-attached document (summarize, explain,
     etc.). The file is used as one-off context — never added to the knowledge

@@ -45,9 +45,6 @@ export default function StudentLogin() {
     setError("");
     setLoading(true);
     try {
-      if (!email.endsWith(".edu") && !email.endsWith(".edu.ph")) {
-        throw new Error("Please use a valid .edu email address.");
-      }
       const { data, error: loginError } = await supabase.auth.signInWithPassword({
         email,
         password,
@@ -268,7 +265,7 @@ export default function StudentLogin() {
             <form onSubmit={handleEmailLogin}>
               <input
                 type="email"
-                placeholder="your.email@university.edu"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 style={s.input}

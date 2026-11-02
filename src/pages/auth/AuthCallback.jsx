@@ -11,7 +11,7 @@ export default function AuthCallback() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    // OAuth failures (e.g. a non-.edu Google account rejected by the DB
+    // OAuth failures (e.g. a Google account rejected by a DB sign-up
     // trigger) redirect back here with ?error=... query params instead of a
     // session. Surface them instead of spinning forever.
     const params = new URLSearchParams(window.location.search);

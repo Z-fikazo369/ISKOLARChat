@@ -43,9 +43,10 @@ WITH checks AS (
   ) AS t(check_name, result, expectation)
 
   UNION ALL
-  -- Migration 0012: server-side .edu email enforcement trigger exists.
-  SELECT 'edu_email_enforcement_trigger',
-    EXISTS (
+  -- Migration 0019 removed the 0012 .edu-only sign-up trigger on purpose
+  -- (sign-up is open; per-account daily limits live in the backend).
+  SELECT 'edu_email_enforcement_trigger_removed',
+    NOT EXISTS (
       SELECT 1 FROM pg_trigger
       WHERE tgname = 'on_auth_user_email_check'
         AND tgrelid = 'auth.users'::regclass
