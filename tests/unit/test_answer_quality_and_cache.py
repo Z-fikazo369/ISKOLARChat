@@ -6,6 +6,7 @@ from backend.app.agent.graph import (
     _build_generate_messages,
     _cache_query,
     _claim_cache_request,
+    _history_text,
     _is_cacheable,
     _store_cache_result,
     _stream_agent_pipeline,
@@ -193,6 +194,10 @@ class AnswerQualityAndCacheTests(unittest.TestCase):
         self.assertTrue(_is_cacheable("admission requirements", history))
         self.assertFalse(_is_cacheable("what about admission requirements?", history))
         self.assertFalse(_is_cacheable("tell me more about it", history))
+        self.assertFalse(
+            _is_cacheable("yes, I would like to know more about those", history)
+        )
+        self.assertFalse(_is_cacheable("sige po", history))
 
     def test_followup_rewrite_is_used_for_shared_cache_lookup(self):
         cached = {"answer": "Submit the scholarship requirements to the office."}
@@ -421,6 +426,18 @@ class AnswerQualityAndCacheTests(unittest.TestCase):
         self.assertIsNotNone(key)
         self.assertIsNone(token)
         self.assertEqual(result, cached)
+
+    def test_long_answer_keeps_closing_offer_for_followup_rewrite(self):
+        offer = "Would you like to know more about the retention criteria?"
+        history = [
+            {"role": "user", "content": "What are the requirements for enrollment?"},
+            {"role": "assistant", "content": "- requirement\n" * 300 + offer},
+        ]
+
+        transcript = _history_text(history)
+
+        self.assertIn(offer, transcript)
+        self.assertLess(len(transcript), 800)
 
     def test_lock_keys_match_case_and_whitespace_variants(self):
         self.assertEqual(

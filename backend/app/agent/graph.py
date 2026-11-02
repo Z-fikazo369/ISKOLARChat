@@ -44,7 +44,10 @@ _CONTEXTUAL_FOLLOWUP_RE = re.compile(
     r"(?:it|that|this|they|them|those|these)\b|"
     r"paano naman\b|eh (?:yung|ito|iyan|iyon)\b|"
     r"ano naman\b|alin doon\b|yung (?:una|pangalawa|huli)\b|"
-    r"(?:ito|iyan|iyon|yun|yan|sila|siya|doon|dun)\b)",
+    r"(?:ito|iyan|iyon|yun|yan|sila|siya|doon|dun)\b|"
+    # Replies to an offer ("yes, tell me more about those") only make sense
+    # with the conversation; never share them as a cache key.
+    r"(?:yes|yeah|yep|yup|sure|ok(?:ay)?|go ahead|oo|opo|sige|cge)\b)",
     re.IGNORECASE,
 )
 _REQUIREMENTS_TOPIC_FOLLOWUP_RE = re.compile(
@@ -137,14 +140,24 @@ def _timed_node(stage: str, node):
     return wrapped
 
 
+def _clip_turn(text: str, max_chars: int) -> str:
+    """Shorten a long turn but keep its END as well as its start: an answer
+    usually closes with the follow-up offer that the student's next message
+    accepts ("yes, tell me more about those"). Cutting only the tail hid that
+    offer, so the rewrite resolved "those" to the wrong topic."""
+    if len(text) <= max_chars:
+        return text
+    head = max_chars * 2 // 5
+    tail = max_chars - head
+    return f"{text[:head].rstrip()} … {text[-tail:].lstrip()}"
+
+
 def _history_text(history: list[dict], limit: int = 8) -> str:
     """Compact transcript of the last `limit` turns for prompt context."""
     lines = []
     for m in (history or [])[-limit:]:
         speaker = "Student" if m.get("role") == "user" else "Assistant"
-        text = (m.get("content") or "").strip()
-        if len(text) > 600:
-            text = text[:600] + " …"
+        text = _clip_turn((m.get("content") or "").strip(), 600)
         if text:
             lines.append(f"{speaker}: {text}")
     return "\n".join(lines)
@@ -157,7 +170,7 @@ def _history_messages(history: list[dict], limit: int = 8) -> list[dict]:
         content = (m.get("content") or "").strip()
         if content:
             role = "user" if m.get("role") == "user" else "assistant"
-            msgs.append({"role": role, "content": content[:2000]})
+            msgs.append({"role": role, "content": _clip_turn(content, 2000)})
     return msgs
 
 
