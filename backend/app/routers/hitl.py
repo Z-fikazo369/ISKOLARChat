@@ -19,6 +19,36 @@ router = APIRouter(prefix="/api/hitl", tags=["hitl"])
 
 class ResolveRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=8000)
+    # Several admins share one queue. Replacing an answer another admin
+    # already gave requires an explicit confirmation from the dashboard.
+    replace_existing: bool = False
+
+
+def _already_answered(sb, row: dict, admin: dict) -> HTTPException:
+    responder_id = row.get("responded_by")
+    who = "another admin"
+    if responder_id == admin["id"]:
+        who = "you"
+    elif responder_id:
+        try:
+            profile = (
+                sb.table("profiles")
+                .select("full_name, email")
+                .eq("id", responder_id)
+                .maybe_single()
+                .execute()
+            )
+            if profile and profile.data:
+                who = profile.data.get("full_name") or profile.data.get("email") or who
+        except Exception:
+            logger.warning("Could not look up the admin who answered %s", row.get("id"))
+    return HTTPException(
+        409,
+        {
+            "code": "already_answered",
+            "message": f"This question was already answered by {who}.",
+        },
+    )
 
 
 @router.post("/{request_id}/resolve")
@@ -27,7 +57,9 @@ def resolve(request_id: str, body: ResolveRequest, admin: dict = Depends(require
     knowledge chunk so future queries are answered automatically.
 
     Re-resolving an ANSWERED request is allowed on purpose (fixing a typo in
-    the answer replaces the old chunk — ingest_hitl_answer is idempotent).
+    the answer replaces the old chunk — ingest_hitl_answer is idempotent),
+    but only with replace_existing=True, so one admin never silently
+    overwrites another admin's answer.
     A REJECTED request must stay rejected: resurrecting dismissed spam would
     silently re-ingest it into the knowledge base."""
     sb = get_supabase()
@@ -36,8 +68,11 @@ def resolve(request_id: str, body: ResolveRequest, admin: dict = Depends(require
         raise HTTPException(404, "Chat request not found")
     if row.data.get("status") == "rejected":
         raise HTTPException(409, "This query was rejected and cannot be answered.")
+    if row.data.get("status") == "answered" and not body.replace_existing:
+        raise _already_answered(sb, row.data, admin)
 
     answer = body.answer.strip()
+    allowed_statuses = ["pending", "answered"] if body.replace_existing else ["pending"]
 
     # Ingest FIRST, then mark the row answered — the reverse order would let a
     # failed ingest leave a row claiming answer_ingested=True while the chunk
@@ -63,8 +98,9 @@ def resolve(request_id: str, body: ResolveRequest, admin: dict = Depends(require
                 }
             )
             .eq("id", request_id)
-            .in_("status", ["pending", "answered"])  # CAS: a concurrent
-            # reject/delete between our read and this write must win instead.
+            .in_("status", allowed_statuses)  # CAS: a concurrent reject,
+            # delete, or (without replace_existing) another admin's answer
+            # between our read and this write must win instead.
             .execute()
         )
     except Exception as exc:
@@ -78,6 +114,19 @@ def resolve(request_id: str, body: ResolveRequest, admin: dict = Depends(require
             503, "The request service is temporarily unavailable. Please retry."
         ) from exc
     if not updated.data:
+        current = (
+            sb.table("chat_requests").select("*").eq("id", request_id).maybe_single().execute()
+        )
+        if current and current.data and current.data.get("status") == "answered":
+            # Another admin answered while we were ingesting, and our ingest
+            # replaced their knowledge chunk. Put the winning answer back.
+            try:
+                ingest_hitl_answer(
+                    request_id, current.data["question"], current.data["admin_response"]
+                )
+            except Exception:
+                logger.exception("Could not restore the winning answer for %s", request_id)
+            raise _already_answered(sb, current.data, admin)
         raise HTTPException(409, "This query was rejected or deleted in the meantime.")
     cache_store(
         row.data["question"],

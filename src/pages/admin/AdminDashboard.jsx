@@ -193,8 +193,12 @@ export default function AdminDashboard() {
     );
   }, [documents]);
   useEffect(() => {
+    let ticks = 0;
     const timer = setInterval(() => {
-      if (hasActiveDocsRef.current) fetchDocuments({ silent: true });
+      ticks += 1;
+      // Fast while a document is processing; otherwise every ~20s so uploads
+      // and deletes made by other admins appear without a manual reload.
+      if (hasActiveDocsRef.current || ticks % 5 === 0) fetchDocuments({ silent: true });
     }, 4000);
     return () => clearInterval(timer);
   }, [fetchDocuments]);
@@ -278,10 +282,24 @@ export default function AdminDashboard() {
     try {
       // backend stores the answer AND re-ingests it into the knowledge base
       // (Phase 1 Step 4 — knowledge loop)
-      await apiFetch(`/api/hitl/${query.id}/resolve`, {
-        method: "POST",
-        body: JSON.stringify({ answer }),
-      });
+      const resolve = (replaceExisting) =>
+        apiFetch(`/api/hitl/${query.id}/resolve`, {
+          method: "POST",
+          body: JSON.stringify({ answer, replace_existing: replaceExisting }),
+        });
+      try {
+        await resolve(false);
+      } catch (err) {
+        // Several admins share this queue: never overwrite another admin's
+        // answer without asking.
+        if (err.code !== "already_answered") throw err;
+        if (!window.confirm(`${err.message}\n\nReplace that answer with yours?`)) {
+          await fetchQueries();
+          setActiveQuery(null);
+          return;
+        }
+        await resolve(true);
+      }
 
       await fetchQueries();
       setAnswers((prev) => ({ ...prev, [query.id]: "" }));

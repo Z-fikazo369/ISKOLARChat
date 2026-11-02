@@ -16,6 +16,20 @@ if (!API_URL) {
 // leave the chat spinner (and its promise) pending forever.
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+// Error for a non-2xx response. `detail` is usually a string; structured
+// errors send {code, message} so callers can react to `error.code`.
+async function responseError(res) {
+  const body = await res.json().catch(() => ({}));
+  const detail = body.detail;
+  const error = new Error(
+    (typeof detail === "string" ? detail : detail?.message) ||
+      `Request failed (${res.status})`
+  );
+  error.status = res.status;
+  error.code = detail && typeof detail === "object" ? detail.code : undefined;
+  return error;
+}
+
 export async function apiFetch(path, options = {}) {
   const {
     data: { session },
@@ -34,10 +48,7 @@ export async function apiFetch(path, options = {}) {
       },
     });
 
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.detail || `Request failed (${res.status})`);
-    }
+    if (!res.ok) throw await responseError(res);
     return res.json();
   } catch (err) {
     if (err.name === "AbortError") {
@@ -87,10 +98,7 @@ export async function apiStream(path, body, { onSources, onDelta, onDone, onErro
       body: JSON.stringify(body),
     });
 
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.detail || `Request failed (${res.status})`);
-    }
+    if (!res.ok) throw await responseError(res);
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -159,10 +167,7 @@ export async function apiUpload(path, formData) {
       body: formData,
     });
 
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.detail || `Request failed (${res.status})`);
-    }
+    if (!res.ok) throw await responseError(res);
     return res.json();
   } catch (err) {
     if (err.name === "AbortError") {
