@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { Shield, Mail, Lock, AlertCircle } from "lucide-react";
 import { supabase } from "../../lib/supabaseClient";
 import { useTitle } from "../../hooks/useTitle";
+import Captcha, { captchaEnabled } from "../../components/Captcha";
 
 export default function AdminLogin() {
   const navigate = useNavigate();
@@ -11,16 +12,23 @@ export default function AdminLogin() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [captchaToken, setCaptchaToken] = useState(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setError("");
+    if (captchaEnabled && !captchaToken) {
+      setError("Please complete the captcha first.");
+      return;
+    }
     setLoading(true);
 
     try {
       const { data, error: authError } = await supabase.auth.signInWithPassword({
         email,
         password,
+        options: { captchaToken: captchaToken || undefined },
       });
 
       if (authError) throw authError;
@@ -47,6 +55,9 @@ export default function AdminLogin() {
       setError(err.message);
     } finally {
       setLoading(false);
+      // A captcha token is valid for one request only.
+      setCaptchaToken(null);
+      setCaptchaReset((n) => n + 1);
     }
   };
 
@@ -253,6 +264,7 @@ export default function AdminLogin() {
             </div>
           </div>
 
+          <Captcha onToken={setCaptchaToken} resetSignal={captchaReset} />
           <button
             type="submit"
             style={{ ...s.btn, opacity: loading ? 0.7 : 1 }}

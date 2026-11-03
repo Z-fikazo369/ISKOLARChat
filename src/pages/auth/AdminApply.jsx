@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { Shield, AlertCircle } from "lucide-react";
 import { supabase } from "../../lib/supabaseClient";
 import { useTitle } from "../../hooks/useTitle";
+import Captcha, { captchaEnabled } from "../../components/Captcha";
 
 export default function AdminApply() {
   const navigate = useNavigate();
@@ -20,6 +21,8 @@ export default function AdminApply() {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [captchaToken, setCaptchaToken] = useState(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -35,6 +38,10 @@ export default function AdminApply() {
     }
     if (formData.password.length < 8) {
       setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (captchaEnabled && !captchaToken) {
+      setError("Please complete the captcha first.");
       return;
     }
 
@@ -56,6 +63,7 @@ export default function AdminApply() {
               reason: formData.reason,
             },
           },
+          captchaToken: captchaToken || undefined,
         },
       });
 
@@ -85,6 +93,9 @@ export default function AdminApply() {
       setError(err.message);
     } finally {
       setLoading(false);
+      // A captcha token is valid for one request only.
+      setCaptchaToken(null);
+      setCaptchaReset((n) => n + 1);
     }
   };
 
@@ -313,6 +324,7 @@ export default function AdminApply() {
             {field("confirmPassword", "Confirm Password", "password", "Re-enter password")}
           </div>
 
+          <Captcha onToken={setCaptchaToken} resetSignal={captchaReset} />
           <button
             type="submit"
             style={{ ...s.btn, opacity: loading ? 0.7 : 1 }}

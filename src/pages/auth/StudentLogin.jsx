@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { GraduationCap, Mail, Phone, ArrowLeft } from "lucide-react";
+import { MailCheck } from "lucide-react";
 import { supabase } from "../../lib/supabaseClient";
 import { useAuth } from "../../context/AuthContext";
 import { useTitle } from "../../hooks/useTitle";
+import Captcha, { captchaEnabled } from "../../components/Captcha";
 
 const GoogleIcon = () => (
   <svg width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
@@ -14,42 +15,125 @@ const GoogleIcon = () => (
   </svg>
 );
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Matches Supabase Auth's default minimum interval between emails to one
+// address; the server enforces it too, this only explains the wait.
+const RESEND_COOLDOWN_SECONDS = 60;
+
+function friendlyAuthError(err) {
+  const message = err?.message || "";
+  if (err?.status === 429 || /rate limit|only request this after|too many/i.test(message)) {
+    return "Too many requests. Please wait a minute before trying again.";
+  }
+  if (/captcha/i.test(message)) {
+    return "Please complete the captcha and try again.";
+  }
+  if (/expired|invalid/i.test(message) && /token|otp|code/i.test(message)) {
+    return "That code is invalid or has expired. Request a new email and try again.";
+  }
+  return message || "Something went wrong. Please try again.";
+}
+
 export default function StudentLogin() {
   const navigate = useNavigate();
   const { refreshRole } = useAuth();
-  useTitle("Student Login");
-  const [loading, setLoading] = useState(false);
-  const [showEmailForm, setShowEmailForm] = useState(false);
+  useTitle("Sign in");
+  // "start" = choose Google or email; "sent" = check your inbox
+  const [step, setStep] = useState("start");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [showCodeInput, setShowCodeInput] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [captchaToken, setCaptchaToken] = useState(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined;
+    const timer = setTimeout(() => setCooldown((seconds) => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
 
   const handleGoogleLogin = async () => {
     setLoading(true);
+    setError("");
     try {
-      const { error } = await supabase.auth.signInWithOAuth({
+      const { error: oauthError } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
           redirectTo: `${window.location.origin}/auth/callback`,
         },
       });
-      if (error) throw error;
+      if (oauthError) throw oauthError;
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
       setLoading(false);
     }
   };
 
-  const handleEmailLogin = async (e) => {
-    e.preventDefault();
+  // Sends one email containing both a sign-in link and a one-time code. The
+  // account is created on first use, so sign-in and sign-up are the same step.
+  const sendEmail = async ({ isResend = false } = {}) => {
+    const address = email.trim().toLowerCase();
+    if (!EMAIL_RE.test(address)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+    if (captchaEnabled && !captchaToken) {
+      setError("Please complete the captcha first.");
+      return;
+    }
     setError("");
+    setInfo("");
     setLoading(true);
     try {
-      const { data, error: loginError } = await supabase.auth.signInWithPassword({
-        email,
-        password,
+      const { error: otpError } = await supabase.auth.signInWithOtp({
+        email: address,
+        options: {
+          emailRedirectTo: `${window.location.origin}/auth/callback`,
+          shouldCreateUser: true,
+          captchaToken: captchaToken || undefined,
+        },
       });
-      if (loginError) throw loginError;
+      if (otpError) throw otpError;
+      setEmail(address);
+      setStep("sent");
+      setCooldown(RESEND_COOLDOWN_SECONDS);
+      if (isResend) setInfo("A new email is on its way.");
+    } catch (err) {
+      setError(friendlyAuthError(err));
+    } finally {
+      setLoading(false);
+      // A captcha token is valid for one request only.
+      setCaptchaToken(null);
+      setCaptchaReset((n) => n + 1);
+    }
+  };
+
+  const handleEmailSubmit = (e) => {
+    e.preventDefault();
+    sendEmail();
+  };
+
+  const handleVerifyCode = async (e) => {
+    e.preventDefault();
+    const token = code.replace(/\s/g, "");
+    if (!/^\d{6,10}$/.test(token)) {
+      setError("Enter the code from the email.");
+      return;
+    }
+    setError("");
+    setInfo("");
+    setLoading(true);
+    try {
+      const { data, error: verifyError } = await supabase.auth.verifyOtp({
+        email,
+        token,
+        type: "email",
+      });
+      if (verifyError) throw verifyError;
 
       // Ensure profile exists (in case it predates the DB trigger)
       const { data: profile } = await supabase
@@ -57,7 +141,6 @@ export default function StudentLogin() {
         .select("role")
         .eq("id", data.user.id)
         .maybeSingle();
-
       if (!profile) {
         await supabase.from("profiles").insert({
           id: data.user.id,
@@ -69,10 +152,20 @@ export default function StudentLogin() {
       await refreshRole(data.user.id);
       navigate("/student/dashboard");
     } catch (err) {
-      setError(err.message);
+      setError(friendlyAuthError(err));
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleDifferentEmail = () => {
+    setStep("start");
+    setCode("");
+    setShowCodeInput(false);
+    setCooldown(0);
+    setCaptchaToken(null);
+    setError("");
+    setInfo("");
   };
 
   const s = {
@@ -83,7 +176,8 @@ export default function StudentLogin() {
       flexDirection: "column",
       alignItems: "center",
       justifyContent: "center",
-      padding: "20px",
+      padding: "72px 20px 40px",
+      position: "relative",
     },
     backBtn: {
       position: "absolute",
@@ -95,45 +189,35 @@ export default function StudentLogin() {
       color: "var(--primary)",
       cursor: "pointer",
       fontSize: "14px",
-      display: "flex",
-      alignItems: "center",
-      gap: "6px",
       fontFamily: "inherit",
+    },
+    hero: {
+      textAlign: "center",
+      marginBottom: "32px",
+      maxWidth: "560px",
+    },
+    heading: {
+      fontFamily: "Georgia, 'Times New Roman', serif",
+      fontSize: "clamp(34px, 6vw, 52px)",
+      fontWeight: "400",
+      lineHeight: 1.1,
+      color: "var(--foreground)",
+      margin: "0 0 14px",
+    },
+    tagline: {
+      fontFamily: "Georgia, 'Times New Roman', serif",
+      fontSize: "18px",
+      color: "var(--muted-foreground)",
+      margin: 0,
     },
     card: {
       background: "rgba(22, 163, 74, 0.03)",
       border: "1px solid rgba(22, 163, 74, 0.2)",
-      borderRadius: "16px",
-      padding: "40px",
-      maxWidth: "420px",
+      borderRadius: "20px",
+      padding: "32px",
+      maxWidth: "440px",
       width: "100%",
-      backdropFilter: "blur(10px)",
-    },
-    iconCircle: {
-      width: "64px",
-      height: "64px",
-      borderRadius: "50%",
-      background: "rgba(22, 163, 74, 0.15)",
-      border: "1px solid rgba(22, 163, 74, 0.4)",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      margin: "0 auto 20px",
-    },
-    header: {
-      textAlign: "center",
-      marginBottom: "30px",
-    },
-    title: {
-      fontSize: "28px",
-      fontWeight: "800",
-      color: "var(--primary)",
-      margin: "0 0 6px",
-      letterSpacing: "1px",
-    },
-    subtitle: {
-      fontSize: "13px",
-      color: "var(--muted-foreground)",
+      boxSizing: "border-box",
     },
     error: {
       background: "rgba(239, 68, 68, 0.1)",
@@ -144,61 +228,47 @@ export default function StudentLogin() {
       fontSize: "13px",
       marginBottom: "16px",
     },
+    info: {
+      background: "rgba(22, 163, 74, 0.08)",
+      border: "1px solid rgba(22, 163, 74, 0.25)",
+      color: "var(--foreground)",
+      padding: "10px 14px",
+      borderRadius: "8px",
+      fontSize: "13px",
+      marginBottom: "16px",
+      textAlign: "center",
+    },
     googleBtn: {
       width: "100%",
       padding: "13px",
       background: "#fff",
       color: "#1f1f1f",
       border: "1px solid #e0e0e0",
-      borderRadius: "8px",
-      fontSize: "14px",
+      borderRadius: "10px",
+      fontSize: "15px",
       fontWeight: "600",
       cursor: "pointer",
-      marginBottom: "12px",
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
       gap: "10px",
-      transition: "box-shadow 0.2s",
       fontFamily: "inherit",
-    },
-    outlineBtn: {
-      width: "100%",
-      padding: "13px",
-      background: "rgba(22, 163, 74, 0.06)",
-      border: "1px solid rgba(22, 163, 74, 0.4)",
-      borderRadius: "8px",
-      fontSize: "14px",
-      fontWeight: "600",
-      color: "var(--primary)",
-      cursor: "pointer",
-      marginBottom: "12px",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: "10px",
-      transition: "background 0.2s",
-      fontFamily: "inherit",
-    },
-    disabledBtn: {
-      opacity: 0.4,
-      cursor: "not-allowed",
     },
     divider: {
       textAlign: "center",
       color: "var(--muted-foreground)",
-      margin: "4px 0 16px",
+      margin: "18px 0",
       fontSize: "12px",
-      position: "relative",
+      letterSpacing: "1px",
     },
     input: {
       width: "100%",
-      padding: "12px",
+      padding: "13px 14px",
       background: "rgba(22, 163, 74, 0.05)",
       border: "1px solid rgba(22, 163, 74, 0.25)",
-      borderRadius: "8px",
+      borderRadius: "10px",
       color: "var(--foreground)",
-      fontSize: "14px",
+      fontSize: "15px",
       fontFamily: "inherit",
       boxSizing: "border-box",
       outline: "none",
@@ -210,24 +280,60 @@ export default function StudentLogin() {
       background: "var(--primary)",
       color: "#fff",
       border: "none",
-      borderRadius: "8px",
-      fontSize: "14px",
+      borderRadius: "10px",
+      fontSize: "15px",
       fontWeight: "700",
       cursor: "pointer",
-      marginBottom: "12px",
       fontFamily: "inherit",
-      transition: "opacity 0.2s",
     },
-    footer: {
+    fineprint: {
       textAlign: "center",
-      fontSize: "14px",
+      fontSize: "12.5px",
       color: "var(--muted-foreground)",
-      marginTop: "8px",
+      margin: "16px 0 0",
+      lineHeight: 1.5,
     },
     link: {
       color: "var(--primary)",
       textDecoration: "none",
       fontWeight: "600",
+    },
+    sentIcon: {
+      display: "flex",
+      justifyContent: "center",
+      marginBottom: "14px",
+    },
+    sentText: {
+      textAlign: "center",
+      fontSize: "14px",
+      color: "var(--muted-foreground)",
+      margin: "0 0 4px",
+    },
+    sentEmail: {
+      textAlign: "center",
+      fontSize: "15px",
+      fontWeight: "700",
+      color: "var(--foreground)",
+      margin: "0 0 20px",
+      wordBreak: "break-all",
+    },
+    linkBtn: {
+      display: "block",
+      margin: "0 auto 10px",
+      background: "none",
+      border: "none",
+      color: "var(--primary)",
+      fontSize: "14px",
+      fontWeight: "600",
+      textDecoration: "underline",
+      textUnderlineOffset: "3px",
+      cursor: "pointer",
+      fontFamily: "inherit",
+    },
+    linkBtnDisabled: {
+      color: "var(--muted-foreground)",
+      textDecoration: "none",
+      cursor: "not-allowed",
     },
   };
 
@@ -237,61 +343,19 @@ export default function StudentLogin() {
         ← Back to Home
       </button>
 
+      <div style={s.hero}>
+        <h1 style={s.heading}>Ask about ISU, anytime</h1>
+        <p style={s.tagline}>Your student assistant for admission, enrollment, and campus policies</p>
+      </div>
+
       <div style={s.card}>
-        <div style={s.iconCircle}>
-          <GraduationCap size={28} color="#16a34a" />
-        </div>
-
-        <div style={s.header}>
-          <h1 style={s.title}>ISKOLARCHAT</h1>
-          <p style={s.subtitle}>Student Login</p>
-        </div>
-
         {error && <div style={s.error}>{error}</div>}
+        {info && <div style={s.info}>{info}</div>}
 
-        {showEmailForm ? (
+        {step === "start" ? (
           <>
             <button
-              style={{ ...s.outlineBtn, marginBottom: "16px" }}
-              onClick={() => {
-                setShowEmailForm(false);
-                setEmail("");
-                setPassword("");
-                setError("");
-              }}
-            >
-              <ArrowLeft size={16} /> Back
-            </button>
-            <form onSubmit={handleEmailLogin}>
-              <input
-                type="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                style={s.input}
-                disabled={loading}
-              />
-              <input
-                type="password"
-                placeholder="Password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                style={{ ...s.input, marginBottom: "16px" }}
-                disabled={loading}
-              />
-              <button
-                type="submit"
-                style={{ ...s.primaryBtn, opacity: loading ? 0.7 : 1 }}
-                disabled={loading}
-              >
-                {loading ? "Logging in..." : "Login"}
-              </button>
-            </form>
-          </>
-        ) : (
-          <>
-            <button
-              style={s.googleBtn}
+              style={{ ...s.googleBtn, opacity: loading ? 0.7 : 1 }}
               onClick={handleGoogleLogin}
               disabled={loading}
             >
@@ -299,34 +363,88 @@ export default function StudentLogin() {
               Continue with Google
             </button>
 
-            <button
-              style={{ ...s.outlineBtn, ...s.disabledBtn }}
-              disabled
-              title="Phone login coming soon"
-            >
-              <Phone size={18} />
-              Continue with Phone Number
-            </button>
-
             <div style={s.divider}>OR</div>
 
+            <form onSubmit={handleEmailSubmit}>
+              <input
+                type="email"
+                placeholder="Enter your email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                style={s.input}
+                disabled={loading}
+              />
+              <Captcha onToken={setCaptchaToken} resetSignal={captchaReset} />
+              <button
+                type="submit"
+                style={{ ...s.primaryBtn, opacity: loading ? 0.7 : 1 }}
+                disabled={loading}
+              >
+                {loading ? "Sending..." : "Continue with email"}
+              </button>
+            </form>
+
+            <p style={s.fineprint}>
+              New to IskolarChat? Your account is created the first time you continue.
+              <br />
+              Staff member?{" "}
+              <Link to="/admin/login" style={s.link}>
+                Admin sign-in
+              </Link>
+            </p>
+          </>
+        ) : (
+          <>
+            <div style={s.sentIcon}>
+              <MailCheck size={30} color="var(--primary)" />
+            </div>
+            <p style={s.sentText}>To continue, click the link sent to</p>
+            <p style={s.sentEmail}>{email}</p>
+
+            {showCodeInput ? (
+              <form onSubmit={handleVerifyCode} style={{ marginBottom: "16px" }}>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="Enter the code from the email"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  maxLength={10}
+                  style={{ ...s.input, textAlign: "center", letterSpacing: "4px" }}
+                  disabled={loading}
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  style={{ ...s.primaryBtn, opacity: loading ? 0.7 : 1 }}
+                  disabled={loading}
+                >
+                  {loading ? "Verifying..." : "Verify code"}
+                </button>
+              </form>
+            ) : (
+              <button style={s.linkBtn} onClick={() => setShowCodeInput(true)}>
+                Enter verification code
+              </button>
+            )}
+
+            {cooldown === 0 && (
+              <Captcha onToken={setCaptchaToken} resetSignal={captchaReset} />
+            )}
             <button
-              style={s.outlineBtn}
-              onClick={() => setShowEmailForm(true)}
-              disabled={loading}
+              style={{ ...s.linkBtn, ...(cooldown > 0 || loading ? s.linkBtnDisabled : {}) }}
+              onClick={() => sendEmail({ isResend: true })}
+              disabled={cooldown > 0 || loading}
             >
-              <Mail size={18} />
-              Login with EDU Email
+              {cooldown > 0 ? `Resend email (${cooldown}s)` : "Resend email"}
+            </button>
+            <button style={s.linkBtn} onClick={handleDifferentEmail} disabled={loading}>
+              Use a different email
             </button>
           </>
         )}
-
-        <div style={s.footer}>
-          Don't have an account?{" "}
-          <Link to="/student/signup" style={s.link}>
-            Sign up
-          </Link>
-        </div>
       </div>
     </div>
   );
