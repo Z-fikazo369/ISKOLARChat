@@ -120,8 +120,8 @@ export default function StudentLogin() {
   const handleVerifyCode = async (e) => {
     e.preventDefault();
     const token = code.replace(/\s/g, "");
-    if (!/^\d{6,10}$/.test(token)) {
-      setError("Enter the code from the email.");
+    if (!/^\d{6}$/.test(token)) {
+      setError("Enter the 6-digit code from the email.");
       return;
     }
     setError("");
@@ -408,10 +408,10 @@ export default function StudentLogin() {
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  placeholder="Enter the code from the email"
+                  placeholder="6-digit code"
                   value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  maxLength={10}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  maxLength={6}
                   style={{ ...s.input, textAlign: "center", letterSpacing: "4px" }}
                   disabled={loading}
                   autoFocus
