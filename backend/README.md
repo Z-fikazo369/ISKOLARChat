@@ -64,8 +64,14 @@ check OpenRouter's current model catalog before relying on any model ID.
 Prompts and retrieved document context are sent to OpenRouter and its upstream
 provider. Do not put the API key in frontend environment variables or commit it.
 
-Old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, `VISION_MODEL`, and
-`LLM_FALLBACK_MODELS` entries are ignored and can be removed.
+Old `LLM_FLASH_MODEL`, `LLM_PRO_MODEL`, `GRADER_MODEL`, and `VISION_MODEL`
+entries are ignored and can be removed.
+
+Free-tier models are often briefly overloaded. A busy model (HTTP 5xx) is
+retried once after 2 seconds; if it is still busy, or its quota is spent
+(HTTP 429), the models in `LLM_FALLBACK_MODELS` (comma-separated, same
+provider) are tried in order, e.g.
+`LLM_FALLBACK_MODELS=gemini-2.5-flash,gemini-2.5-flash-lite`.
 
 If OpenRouter returns HTTP 429, check its free-model limits and availability.
 The backend does not retry automatically because quota retry delays may be

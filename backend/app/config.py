@@ -56,6 +56,12 @@ class Settings:
     llm_max_concurrent_requests: int = int(os.getenv("LLM_MAX_CONCURRENT_REQUESTS", "6"))
     llm_queue_timeout_seconds: float = float(os.getenv("LLM_QUEUE_TIMEOUT_SECONDS", "30"))
     llm_request_timeout_seconds: float = float(os.getenv("LLM_REQUEST_TIMEOUT_SECONDS", "120"))
+    # Comma-separated models on the same provider, tried in order when the
+    # requested model is overloaded (5xx after one retry) or out of quota (429).
+    # Pick models that accept the configured reasoning efforts. Empty = none.
+    llm_fallback_models: list = [
+        m.strip() for m in os.getenv("LLM_FALLBACK_MODELS", "").split(",") if m.strip()
+    ]
     # Reasoning effort for the student-facing answer. Empty = provider default.
     # "none" disables thinking (OpenRouter/Gemini), which removes the long
     # silent wait before the first streamed word on reasoning models.

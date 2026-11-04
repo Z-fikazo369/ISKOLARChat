@@ -13,10 +13,11 @@ import json
 import logging
 import re
 import threading
+import time
 from contextlib import contextmanager
 from functools import lru_cache
 
-from openai import OpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, OpenAI, RateLimitError
 
 from ..config import get_settings
 
@@ -92,16 +93,67 @@ def _extra_body(effort: str | None = None) -> dict:
     return extra
 
 
+_OVERLOAD_RETRY_DELAY_SECONDS = 2.0
+
+
+def _model_chain(model: str | None) -> list[str]:
+    """The requested model first, then each LLM_FALLBACK_MODELS entry."""
+    s = get_settings()
+    chain = [model or s.llm_model]
+    for fallback in s.llm_fallback_models:
+        if fallback not in chain:
+            chain.append(fallback)
+    return chain
+
+
+def _is_overloaded(exc: Exception) -> bool:
+    """A busy or briefly unreachable provider (free tiers report "high demand"
+    as 503). Timeouts are excluded: retrying them would double a long wait."""
+    if isinstance(exc, APITimeoutError):
+        return False
+    if isinstance(exc, APIConnectionError):
+        return True
+    return isinstance(exc, APIStatusError) and exc.status_code in (500, 502, 503, 504)
+
+
 def _create_completion(
-    model: str | None, messages: list[dict], temperature: float, extra: dict
+    model: str | None, messages: list[dict], temperature: float, extra: dict, **kwargs
 ):
-    """Call the configured model; provider failures are handled by callers."""
-    return _client().chat.completions.create(
-        model=model or get_settings().llm_model,
-        messages=messages,
-        temperature=temperature,
-        extra_body=extra,
-    )
+    """Call the model, riding out a busy provider.
+
+    An overloaded model (5xx) gets one retry after a short pause; if it is
+    still busy, or its quota is spent (429), each LLM_FALLBACK_MODELS entry is
+    tried in turn. Other errors (bad request, permission) are raised at once.
+    The last error is raised when every model fails."""
+    chain = _model_chain(model)
+    last_error: Exception | None = None
+    for index, name in enumerate(chain):
+        for attempt in (1, 2):
+            try:
+                return _client().chat.completions.create(
+                    model=name,
+                    messages=messages,
+                    temperature=temperature,
+                    extra_body=extra,
+                    **kwargs,
+                )
+            except RateLimitError as exc:
+                last_error = exc
+                break  # this model's quota is spent; retrying it cannot help
+            except (APIStatusError, APIConnectionError) as exc:
+                if not _is_overloaded(exc):
+                    raise
+                last_error = exc
+                if attempt == 1:
+                    time.sleep(_OVERLOAD_RETRY_DELAY_SECONDS)
+        if index + 1 < len(chain):
+            logger.warning(
+                "LLM model %s unavailable (%s); trying fallback model %s",
+                name,
+                type(last_error).__name__,
+                chain[index + 1],
+            )
+    raise last_error
 
 
 def chat(
@@ -206,14 +258,10 @@ def chat_stream(
     extra = _extra_body(effort)
     with _provider_slot("main"):
         # Context manager closes the provider connection even when the client
-        # disconnects mid-answer and this generator is closed early.
-        with _client().chat.completions.create(
-            model=model or get_settings().llm_model,
-            messages=messages,
-            temperature=temperature,
-            extra_body=extra,
-            stream=True,
-        ) as stream:
+        # disconnects mid-answer and this generator is closed early. Retries
+        # and fallbacks apply while the stream is being opened, before any
+        # word reaches the student.
+        with _create_completion(model, messages, temperature, extra, stream=True) as stream:
             think_filter = _ThinkTagFilter()
             for chunk in stream:
                 delta = chunk.choices[0].delta if chunk.choices else None

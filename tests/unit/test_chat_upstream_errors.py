@@ -1,9 +1,9 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from httpx import Request, Response
-from openai import PermissionDeniedError, RateLimitError
+from openai import BadRequestError, InternalServerError, PermissionDeniedError, RateLimitError
 
 from backend.app.services import llm
 from backend.app.routers.chat import (
@@ -54,6 +54,42 @@ class ChatUpstreamErrorTests(unittest.TestCase):
             self.assertEqual(llm._extra_body("none")["reasoning"], {"enabled": False})
             self.assertEqual(llm._extra_body("low")["reasoning"], {"effort": "low"})
             self.assertNotIn("reasoning", llm._extra_body(None))
+
+    def _status_error(self, cls, code):
+        response = Response(code, request=Request("POST", "https://example.test"))
+        return cls("provider error", response=response, body=None)
+
+    def _run_completion(self, side_effect):
+        settings = SimpleNamespace(llm_model="main", llm_fallback_models=["backup"])
+        client = Mock()
+        client.chat.completions.create.side_effect = side_effect
+        with (
+            patch.object(llm, "get_settings", return_value=settings),
+            patch.object(llm, "_client", return_value=client),
+            patch.object(llm.time, "sleep"),
+        ):
+            result = llm._create_completion(None, [], 0.2, {})
+        models = [c.kwargs["model"] for c in client.chat.completions.create.call_args_list]
+        return result, models
+
+    def test_overloaded_model_is_retried_then_falls_back(self):
+        busy = lambda: self._status_error(InternalServerError, 503)
+        result, models = self._run_completion([busy(), busy(), "answer"])
+
+        self.assertEqual(result, "answer")
+        self.assertEqual(models, ["main", "main", "backup"])
+
+    def test_spent_quota_skips_straight_to_fallback(self):
+        result, models = self._run_completion(
+            [self._status_error(RateLimitError, 429), "answer"]
+        )
+
+        self.assertEqual(result, "answer")
+        self.assertEqual(models, ["main", "backup"])
+
+    def test_bad_request_is_raised_without_retry(self):
+        with self.assertRaises(BadRequestError):
+            self._run_completion([self._status_error(BadRequestError, 400)])
 
     def test_gemini_endpoint_receives_reasoning_effort(self):
         settings = SimpleNamespace(

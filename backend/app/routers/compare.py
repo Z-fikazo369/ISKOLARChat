@@ -20,6 +20,7 @@ required (each run fires two full LLM pipelines — naive + agentic — so
 students must not be able to trigger it on demand).
 """
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -31,6 +32,9 @@ from ..config import get_settings
 from ..deps.auth import require_admin
 from ..deps.ratelimit import rate_limit
 from ..services import retrieval
+from .chat import _upstream_error_message
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["compare"])
 
@@ -174,9 +178,10 @@ def compare(body: CompareRequest, _admin: dict = Depends(require_admin)) -> dict
             naive = naive_fut.result()
             agentic = agentic_fut.result()
     except Exception as exc:
-        raise HTTPException(
-            503, "AI comparison capacity is temporarily unavailable. Please retry shortly."
-        ) from exc
+        # Logged so the real cause (e.g. a provider's "high demand" 503 or an
+        # exhausted quota) is visible in the backend terminal.
+        logger.exception("Comparison run failed")
+        raise HTTPException(503, _upstream_error_message(exc)) from exc
 
     return {
         "question": question,
