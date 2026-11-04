@@ -1338,7 +1338,7 @@ export default function CompareView() {
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && run()}
-                  placeholder="Ask an ISU student-services question\u2026"
+                  placeholder={"Ask an ISU student-services question\u2026"}
                   style={{
                     flex: 1,
                     padding: "11px 14px",
@@ -1404,7 +1404,7 @@ export default function CompareView() {
 
             {loading && (
               <p style={{ marginTop: 20, fontSize: 13.5, color: muted }}>
-                Running both systems\u2026 (a few seconds)
+                {"Running both systems\u2026 (a few seconds)"}
               </p>
             )}
             {error && <p style={{ marginTop: 20, fontSize: 13.5, color: "#ef4444" }}>{error}</p>}
@@ -1449,7 +1449,7 @@ export default function CompareView() {
                   }}
                 >
                   {/* ── Naive Column ── */}
-                  <Column title="Naive RAG" subtitle="Semantic top-K \u2192 answer (no filtering)" accent={NAIVE_COLOR}>
+                  <Column title="Naive RAG" subtitle={"Semantic top-K \u2192 answer (no filtering)"} accent={NAIVE_COLOR}>
                     <Label>Answer</Label>
                     <Answer text={naive.answer} />
                     <Label>Retrieved context · {naive.chunks.length}</Label>
@@ -1470,7 +1470,7 @@ export default function CompareView() {
                   {/* ── Agentic Column ── */}
                   <Column
                     title="Agentic RAG"
-                    subtitle="Decompose \u2192 hybrid + RRF \u2192 grade \u2192 answer or escalate"
+                    subtitle={"Decompose \u2192 hybrid + RRF \u2192 grade \u2192 answer or escalate"}
                     accent="var(--primary)"
                   >
                     {/* Pipeline flow visualization */}
