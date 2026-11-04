@@ -37,6 +37,28 @@ logger = logging.getLogger(__name__)
 _CITATION_RE = re.compile(
     r"\s*\[\s*(?:source\s*)?\d+(?:\s*,\s*(?:page|p\.?)\s*\d+)?\s*\]", re.IGNORECASE
 )
+# Opening words of an answer admitting the main question was not found. Some
+# models write "I couldn't find the graduation fee in the provided context"
+# but forget the [PARTIAL] marker, which left the student with no way to
+# forward the question to an admin.
+_NOT_FOUND_OPENING_RE = re.compile(
+    r"\b(?:i\s+(?:couldn[’']?t|could\s+not|can[’']?t|cannot|was\s+unable\s+to)\s+find"
+    r"|(?:does|do)\s+not\s+(?:contain|include|mention|specify|say)"
+    r"|doesn[’']?t\s+(?:contain|include|mention|specify|say)"
+    r"|no\s+information\s+(?:about|on|regarding)"
+    r"|hindi\s+ko\s+(?:nakita|mahanap)|walang\s+(?:impormasyon|nakasaad|binanggit))",
+    re.IGNORECASE,
+)
+_NOT_FOUND_WINDOW = 240  # only the opening counts; a missing side detail later is fine
+
+
+def _detect_partial(answer: str) -> tuple[str, bool]:
+    """Strip the [PARTIAL] marker; an answer that opens by saying the
+    information was not found is partial even without the marker."""
+    text = answer.rstrip()
+    if text.endswith("[PARTIAL]"):
+        return text.removesuffix("[PARTIAL]").rstrip(), True
+    return answer, bool(_NOT_FOUND_OPENING_RE.search(answer[:_NOT_FOUND_WINDOW]))
 _CONTEXTUAL_FOLLOWUP_RE = re.compile(
     r"^(?:and\b|what about\b|how about\b|what if\b|how so\b|"
     r"tell me more\b|more about\b|explain that\b|which one\b|"
@@ -519,10 +541,7 @@ def generate(state: AgentState) -> AgentState:
         model=state.get("model"),
         effort=state.get("effort") or get_settings().llm_answer_effort,
     )
-    answer = _CITATION_RE.sub("", answer)
-    partial = answer.rstrip().endswith("[PARTIAL]")
-    if partial:
-        answer = answer.rstrip().removesuffix("[PARTIAL]").rstrip()
+    answer, partial = _detect_partial(_CITATION_RE.sub("", answer))
     sources = [
         {
             "document_name": c.get("document_name"),
@@ -1116,12 +1135,9 @@ def _stream_agent_pipeline(
         "agent_stage_completed trace_id=%s stage=generate_stream duration_ms=%.0f",
         trace_id, (perf_counter() - gen_started) * 1000,
     )
-    full_answer = "".join(full_answer_parts)
     # Detect and strip the [PARTIAL] marker the model appends when it
     # couldn't fully answer from the available context.
-    partial = full_answer.rstrip().endswith("[PARTIAL]")
-    if partial:
-        full_answer = full_answer.rstrip().removesuffix("[PARTIAL]").rstrip()
+    full_answer, partial = _detect_partial("".join(full_answer_parts))
     yield {"event": "done", "data": {"answer": full_answer, "partial": partial}}
 
     # ── Semantic cache store (non-escalated, generated answers only) ─────

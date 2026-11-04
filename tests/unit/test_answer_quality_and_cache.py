@@ -6,6 +6,7 @@ from backend.app.agent.graph import (
     _build_generate_messages,
     _cache_query,
     _claim_cache_request,
+    _detect_partial,
     _history_text,
     _is_cacheable,
     _store_cache_result,
@@ -438,6 +439,28 @@ class AnswerQualityAndCacheTests(unittest.TestCase):
 
         self.assertIn(offer, transcript)
         self.assertLess(len(transcript), 800)
+
+    def test_partial_marker_is_stripped_and_flagged(self):
+        self.assertEqual(
+            _detect_partial("The office is in Building A.\n[PARTIAL]"),
+            ("The office is in Building A.", True),
+        )
+
+    def test_answer_opening_with_not_found_is_partial_without_marker(self):
+        answer = (
+            "I couldn't find the graduation fee in the provided context — it "
+            "lists tuition and other fees, but no graduation fee."
+        )
+        self.assertEqual(_detect_partial(answer), (answer, True))
+        self.assertTrue(_detect_partial("Hindi ko nakita ang eksaktong petsa.")[1])
+
+    def test_complete_answer_is_not_partial(self):
+        answer = "Submit the dropping form to the Registrar within the first two weeks."
+        self.assertEqual(_detect_partial(answer), (answer, False))
+
+    def test_missing_side_detail_late_in_answer_is_not_partial(self):
+        answer = "- requirement\n" * 40 + "I couldn't find the office hours."
+        self.assertFalse(_detect_partial(answer)[1])
 
     def test_lock_keys_match_case_and_whitespace_variants(self):
         self.assertEqual(
