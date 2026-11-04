@@ -43,6 +43,28 @@ WITH checks AS (
   ) AS t(check_name, result, expectation)
 
   UNION ALL
+  -- Migrations 0004/0020: new auth users must reach both sign-up triggers,
+  -- or students get no profile / admin applicants never reach the superadmin.
+  SELECT 'profile_trigger_enabled',
+    EXISTS (
+      SELECT 1 FROM pg_trigger
+      WHERE tgname = 'on_auth_user_created'
+        AND tgrelid = 'auth.users'::regclass
+        AND tgenabled <> 'D'
+    ),
+    'should be true'
+
+  UNION ALL
+  SELECT 'admin_application_trigger_enabled',
+    EXISTS (
+      SELECT 1 FROM pg_trigger
+      WHERE tgname = 'on_admin_application_user_created'
+        AND tgrelid = 'auth.users'::regclass
+        AND tgenabled <> 'D'
+    ),
+    'should be true'
+
+  UNION ALL
   -- Migration 0019 removed the 0012 .edu-only sign-up trigger on purpose
   -- (sign-up is open; per-account daily limits live in the backend).
   SELECT 'edu_email_enforcement_trigger_removed',
