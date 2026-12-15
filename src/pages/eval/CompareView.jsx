@@ -13,8 +13,7 @@ import { useTitle } from "../../hooks/useTitle";
 // quality report, and the agent-specific report each open as their own
 // full-width tab (no sidebar), so every report has room to breathe.
 
-// Offline evaluation snapshots exported to colab/extracted_results and
-// colab/eval_results_batch.
+// Offline evaluation snapshots. Batch 1 = kaggle/results/2026-06_batch1_v1 (June run).
 const EVALUATION_RESULTS = {
   batch1: {
     label: "Batch 1",
@@ -31,40 +30,6 @@ const EVALUATION_RESULTS = {
       topicPrecision: 0.6607,
       topicRecall: 0.8393,
       topicF1: 0.7125,
-    },
-  },
-  batch2: {
-    label: "Batch 2",
-    questionCount: 74,
-    ragas: {
-      faithfulness: { naive: 0.9482, agentic: 0.9272 },
-      answer_relevancy: { naive: 0.5815, agentic: 0.6263 },
-      context_recall: { naive: 0.9642, agentic: 0.8841 },
-      context_precision: { naive: 0.7794, agentic: 0.901 },
-    },
-    behavior: { naiveAnswered: 74, agenticAnswered: 57, escalated: 17 },
-    agentMetrics: {
-      goalAccuracy: 0.473,
-      topicPrecision: 0.6807,
-      topicRecall: 0.8593,
-      topicF1: 0.7325,
-    },
-  },
-  batch3: {
-    label: "Batch 3",
-    questionCount: 119,
-    ragas: {
-      faithfulness: { naive: 0.9418, agentic: 0.9472 },
-      answer_relevancy: { naive: 0.5889, agentic: 0.6463 },
-      context_recall: { naive: 0.9538, agentic: 0.9041 },
-      context_precision: { naive: 0.7712, agentic: 0.921 },
-    },
-    behavior: { naiveAnswered: 119, agenticAnswered: 94, escalated: 25 },
-    agentMetrics: {
-      goalAccuracy: 0.4874,
-      topicPrecision: 0.7007,
-      topicRecall: 0.8793,
-      topicF1: 0.7525,
     },
   },
 };
@@ -639,7 +604,7 @@ function ReportFootnote() {
       embeddings and the same Qdrant index. Escalated questions are excluded
       from RAGAS answer scoring and reported via the answer rate instead.
       Full per-question results in{" "}
-      <code style={{ fontSize: 10.5 }}>colab/eval_results_batch/</code>.
+      <code style={{ fontSize: 10.5 }}>kaggle/results/2026-06_batch1_v1/</code>.
     </p>
   );
 }
@@ -1219,7 +1184,7 @@ function GradingRubric({ grading }) {
 export default function CompareView() {
   useTitle("RAG Comparison");
   const [view, setView] = useState("live");
-  const [selectedBatch, setSelectedBatch] = useState("batch3");
+  const [selectedBatch, setSelectedBatch] = useState("batch1");
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");

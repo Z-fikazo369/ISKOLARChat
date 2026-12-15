@@ -71,26 +71,47 @@ def _client() -> OpenAI:
         max_retries=0,
     )
 
-
-def _extra_body(effort: str | None = None) -> dict:
-    base_url = get_settings().llm_base_url.lower()
+def _extra_body(effort: str | None = None, model: str | None = None) -> dict:
+    settings = get_settings()
+    base_url = settings.llm_base_url.lower()
+    active_model = (model or settings.llm_model or "").lower()
     extra: dict = {}
-    # OpenRouter routes each request to one of several upstream providers,
-    # whose speed varies wildly; prefer the highest-throughput one.
-    # (Param is OpenRouter-specific — Groq etc. would reject it.)
+
     if "openrouter" in base_url:
         extra["provider"] = {"sort": "throughput"}
         if effort == "none":
-            # Thinking models can spend 10-60s reasoning before the first
-            # visible token; "none" turns reasoning off entirely.
-            extra["reasoning"] = {"enabled": False}
+            # Models with mandatory reasoning reject {"enabled": False};
+            # fall back to minimal/low reasoning effort instead.
+            if "muse-ember" in active_model:
+                extra["reasoning"] = {"effort": "low"}
+            else:
+                extra["reasoning"] = {"enabled": False}
         elif effort:
             extra["reasoning"] = {"effort": effort}
     elif effort and "generativelanguage.googleapis.com" in base_url:
-        # Only send reasoning_effort to the Gemini endpoint known to support
-        # it. Custom OpenAI-compatible providers may reject unknown fields.
         extra["reasoning_effort"] = effort
     return extra
+
+
+# def _extra_body(effort: str | None = None) -> dict:
+#     base_url = get_settings().llm_base_url.lower()
+#     extra: dict = {}
+#     # OpenRouter routes each request to one of several upstream providers,
+#     # whose speed varies wildly; prefer the highest-throughput one.
+#     # (Param is OpenRouter-specific — Groq etc. would reject it.)
+#     if "openrouter" in base_url:
+#         extra["provider"] = {"sort": "throughput"}
+#         if effort == "none":
+#             # Thinking models can spend 10-60s reasoning before the first
+#             # visible token; "none" turns reasoning off entirely.
+#             extra["reasoning"] = {"enabled": False}
+#         elif effort:
+#             extra["reasoning"] = {"effort": effort}
+#     elif effort and "generativelanguage.googleapis.com" in base_url:
+#         # Only send reasoning_effort to the Gemini endpoint known to support
+#         # it. Custom OpenAI-compatible providers may reject unknown fields.
+#         extra["reasoning_effort"] = effort
+#     return extra
 
 
 _OVERLOAD_RETRY_DELAY_SECONDS = 2.0

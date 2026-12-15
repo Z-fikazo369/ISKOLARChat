@@ -101,7 +101,7 @@ See [backend/README.md](backend/README.md) for the full architecture-to-code map
 
 Before handling university data, complete the [production deployment checklist](docs/production-checklist.md).
 
-The portable Google Colab notebook, backend bundle, and result snapshot are grouped in [colab/](colab/README.md).
+The Kaggle evaluation notebook, backend bundle, datasets and result snapshots are grouped in [kaggle/](kaggle/README.md).
 
 ## 🔒 Security
 
